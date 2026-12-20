@@ -45,6 +45,4 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    // Needed to read WorkManager status (ListenableFuture) at compile time.
-    implementation("com.google.guava:listenablefuture:1.0")
 }

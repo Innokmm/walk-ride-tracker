@@ -20,6 +20,7 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -338,15 +339,15 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
          * Returns (next daily run time in ms or null, text about a pending manual backup or null).
          * Must be called off the main thread.
          */
-        fun status(ctx: Context): Pair<Long?, String?> {
+        suspend fun status(ctx: Context): Pair<Long?, String?> {
             val wm = WorkManager.getInstance(ctx)
             val daily = try {
-                wm.getWorkInfosForUniqueWork(DAILY).get()
+                wm.getWorkInfosForUniqueWorkFlow(DAILY).first()
                     .firstOrNull { !it.state.isFinished }?.nextScheduleTimeMillis
                     ?.takeIf { it in 1 until Long.MAX_VALUE }
             } catch (e: Exception) { null }
             val now = try {
-                when (wm.getWorkInfosForUniqueWork(NOW).get().firstOrNull()?.state) {
+                when (wm.getWorkInfosForUniqueWorkFlow(NOW).first().firstOrNull()?.state) {
                     WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "⏳ Backup queued: waiting for a connection"
                     WorkInfo.State.RUNNING -> "⟳ Backing up…"
                     else -> null
