@@ -80,7 +80,11 @@ object StepRecorder {
         val w = db.writableDatabase
         w.beginTransaction()
         try {
-            if (delta > 0) db.addSteps(w, LocalDate.now().toString(), delta)
+            if (delta > 0) {
+                val now = java.time.LocalDateTime.now()
+                db.addSteps(w, now.toLocalDate().toString(), delta)
+                db.addHourly(w, now.toLocalDate().toString(), now.hour, delta)
+            }
             db.setState(w, "last_counter", counter.toString())
             db.setState(w, "last_boot", boot.toString())
             db.setState(w, "last_update", System.currentTimeMillis().toString())
@@ -123,11 +127,29 @@ object Notif {
     const val CH_RIDE = "ride"
     const val ID_STEPS = 1
     const val ID_RIDE = 2
+    const val CH_GOAL_REMINDER = "goal_reminder"
+    const val CH_STREAK_ALERT = "streak_alert"
+    const val ID_GOAL_REMINDER = 3
+    const val ID_STREAK_ALERT = 4
+
+    fun reminder(ctx: Context, channel: String, title: String, text: String): Notification =
+        NotificationCompat.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(ctx))
+            .build()
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(NotificationChannel(CH_STEPS, "Step counting", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_RIDE, "Ride in progress", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_GOAL_REMINDER, "Goal reminder", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_STREAK_ALERT, "Streak alert", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun openApp(ctx: Context): PendingIntent =
@@ -284,5 +306,6 @@ object Starter {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Starter.startAll(ctx)
+        Reminders.scheduleAll(ctx)
     }
 }

@@ -11,7 +11,7 @@ data class Ride(val id: Long, val startMs: Long, val endMs: Long, val distanceM:
 }
 
 /** Local SQLite storage. Nothing leaves the phone except through CSV export. */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "walkride.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "walkride.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE steps(day TEXT PRIMARY KEY, steps INTEGER NOT NULL)")
@@ -20,9 +20,42 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "walkride.db"
                 "end_ms INTEGER NOT NULL, distance_m REAL NOT NULL)"
         )
         db.execSQL("CREATE TABLE state(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        createHourly(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    private fun createHourly(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS steps_hourly(day TEXT NOT NULL, hour INTEGER NOT NULL, " +
+                "steps INTEGER NOT NULL, PRIMARY KEY(day, hour))"
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createHourly(db)
+    }
+
+    fun addHourly(db: SQLiteDatabase, day: String, hour: Int, n: Long) {
+        db.execSQL("INSERT OR IGNORE INTO steps_hourly(day,hour,steps) VALUES(?,?,0)", arrayOf<Any>(day, hour))
+        db.execSQL("UPDATE steps_hourly SET steps=steps+? WHERE day=? AND hour=?", arrayOf<Any>(n, day, hour))
+    }
+
+    fun mergeHourlyMax(day: LocalDate, hour: Int, n: Long) {
+        val w = writableDatabase
+        w.execSQL("INSERT OR IGNORE INTO steps_hourly(day,hour,steps) VALUES(?,?,0)", arrayOf<Any>(day.toString(), hour))
+        w.execSQL("UPDATE steps_hourly SET steps=MAX(steps,?) WHERE day=? AND hour=?", arrayOf<Any>(n, day.toString(), hour))
+    }
+
+    /** Steps for each hour 0..23 of a day (zeros where nothing was recorded). */
+    fun hourlyOn(day: LocalDate): LongArray {
+        val out = LongArray(24)
+        readableDatabase.rawQuery("SELECT hour, steps FROM steps_hourly WHERE day=?", arrayOf(day.toString())).use {
+            while (it.moveToNext()) {
+                val h = it.getInt(0)
+                if (h in 0..23) out[h] = it.getLong(1)
+            }
+        }
+        return out
+    }
 
     fun getState(k: String): String? =
         readableDatabase.rawQuery("SELECT v FROM state WHERE k=?", arrayOf(k)).use {

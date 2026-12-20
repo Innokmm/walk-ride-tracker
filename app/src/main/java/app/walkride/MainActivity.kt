@@ -4,8 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -21,46 +23,51 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
-import android.widget.Button
+import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.health.connect.client.HealthConnectClient
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
-import androidx.health.connect.client.HealthConnectClient
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val scope = MainScope()
-    private var importStatus = ""
+    private lateinit var pal: Palette
     private lateinit var content: FrameLayout
-    private val tabButtons = ArrayList<Button>()
+    private val tabViews = ArrayList<TextView>()
     private var tab = 0
+    private var importStatus = ""
 
-    // History state
-    private var histMode = 0 // 0 day, 1 week, 2 month, 3 year
-    private var histAnchor: LocalDate = LocalDate.now()
+    // Dashboard state
+    private var dashMode = 0 // 0 day, 1 week, 2 month, 3 year
+    private var dashAnchor: LocalDate = LocalDate.now()
 
-    // Today views
+    // Today views (refreshed every second)
     private var ring: RingView? = null
-    private var walkText: TextView? = null
-    private var warnBox: LinearLayout? = null
-    private var rideButton: Button? = null
+    private var walkKm: TextView? = null
+    private var walkLeft: TextView? = null
+    private var rideButton: TextView? = null
     private var rideLive: TextView? = null
     private var rideToday: TextView? = null
     private var todayDate: TextView? = null
+    private var lastStreakKey = ""
+    private var streakBox: LinearLayout? = null
 
     private val loc = Locale.forLanguageTag("en-NZ")
     private val tick = object : Runnable {
@@ -73,27 +80,35 @@ class MainActivity : Activity() {
     // ---------- lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        pal = Palette.of(this)
+        setTheme(if (pal.dark) R.style.AppTheme_Dark else R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
+        tab = savedInstanceState?.getInt("tab") ?: 0
         Notif.ensureChannels(this)
+        styleSystemBars()
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F5F5F5"))
+            setBackgroundColor(pal.bg)
         }
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(pal.card)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        listOf("Today", "History", "Settings").forEachIndexed { i, t ->
-            val b = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+        listOf("Today", "Dashboard", "Settings").forEachIndexed { i, t ->
+            val v = TextView(this).apply {
                 text = t
-                isAllCaps = false
-                textSize = 16f
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, dp(10))
                 setOnClickListener { show(i) }
             }
-            tabButtons.add(b)
-            bar.addView(b, LinearLayout.LayoutParams(0, WRAP, 1f))
+            tabViews.add(v)
+            bar.addView(v, LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
         }
         root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         if (Build.VERSION.SDK_INT >= 30) {
@@ -104,8 +119,29 @@ class MainActivity : Activity() {
             }
         }
         setContentView(root)
-        show(0)
         askBasicPermissions()
+        Reminders.scheduleAll(this)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("tab", tab)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun styleSystemBars() {
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.card
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (pal.dark) 0 else flags, flags)
+        } else {
+            var f = window.decorView.systemUiVisibility
+            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            f = if (pal.dark) f and light.inv() else f or light
+            window.decorView.systemUiVisibility = f
+        }
     }
 
     override fun onResume() {
@@ -119,25 +155,27 @@ class MainActivity : Activity() {
         show(tab)
     }
 
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
-    }
-
     override fun onPause() {
         handler.removeCallbacks(tick)
         super.onPause()
     }
 
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
     private fun show(i: Int) {
         tab = i
-        tabButtons.forEachIndexed { j, b ->
-            b.setTextColor(Color.parseColor(if (j == i) "#2E7D32" else "#757575"))
-            b.setTypeface(null, if (j == i) Typeface.BOLD else Typeface.NORMAL)
+        tabViews.forEachIndexed { j, v ->
+            val sel = j == i
+            v.setTextColor(if (sel) pal.accentStrong.takeIf { !pal.dark } ?: pal.accent else pal.sub)
+            v.setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
+            v.background = if (sel) rounded(pal.accentSoft, 20) else null
         }
         when (i) {
             0 -> showToday()
-            1 -> showHistory()
+            1 -> showDashboard()
             else -> showSettings()
         }
     }
@@ -158,7 +196,7 @@ class MainActivity : Activity() {
             REQ_LOCATION -> if (Perms.hasLocation(this)) startRide()
                 else toast("Location permission is needed to record rides.")
         }
-        if (tab == 0) showToday() else if (tab == 2) showSettings()
+        show(tab)
     }
 
     private fun ignoringBattery(): Boolean =
@@ -168,6 +206,15 @@ class MainActivity : Activity() {
     private fun requestBatteryExemption() {
         try {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            openAppInfo()
+        }
+    }
+
+    private fun requestExactAlarms() {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
         } catch (e: Exception) {
             openAppInfo()
         }
@@ -196,46 +243,48 @@ class MainActivity : Activity() {
 
     private fun showToday() {
         val col = column()
-        todayDate = label("", 15f, "#757575").also { col.addView(it) }
-        ring = RingView(this).also {
-            col.addView(it, LinearLayout.LayoutParams(MATCH, dp(260)).apply { topMargin = dp(8) })
-        }
-        walkText = label("", 18f, "#212121").apply { gravity = Gravity.CENTER }.also { col.addView(it) }
+        todayDate = label("", 15f, pal.sub).also { col.addView(it) }
 
-        warnBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(warnBox)
-        buildWarnings()
+        val hero = card()
+        ring = RingView(this, pal).also { hero.addView(it, LinearLayout.LayoutParams(MATCH, dp(250))) }
+        val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        walkKm = TextView(this)
+        walkLeft = TextView(this)
+        tiles.addView(tile("Distance", walkKm!!), LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(6) })
+        tiles.addView(tile("To goal", walkLeft!!), LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(6) })
+        hero.addView(tiles)
+        col.addView(hero)
+
+        streakBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lastStreakKey = ""
+        col.addView(streakBox)
+
+        buildWarnings(col)
 
         col.addView(header("Cycling"))
-        val card = card()
-        rideButton = Button(this).apply {
-            textSize = 18f
-            isAllCaps = false
-            setOnClickListener { onRideButton() }
-        }
-        card.addView(rideButton, LinearLayout.LayoutParams(MATCH, dp(64)))
-        rideLive = label("", 17f, "#212121").also { card.addView(it) }
-        rideToday = label("", 15f, "#757575").also { card.addView(it) }
-        col.addView(card)
+        val ride = card()
+        rideButton = pill("", true) { onRideButton() }.apply { textSize = 18f }
+        ride.addView(rideButton, LinearLayout.LayoutParams(MATCH, dp(60)))
+        rideLive = label("", 17f, pal.text).apply { setPadding(0, dp(10), 0, 0) }.also { ride.addView(it) }
+        rideToday = label("", 15f, pal.sub).also { ride.addView(it) }
+        col.addView(ride)
         setPage(col)
         refreshToday()
     }
 
-    private fun buildWarnings() {
-        val box = warnBox ?: return
-        box.removeAllViews()
+    private fun buildWarnings(col: LinearLayout) {
         if (!Perms.hasStepSensor(this)) {
-            box.addView(warning("This phone has no step counter sensor, so steps can't be counted.", null, null))
+            col.addView(warning("This phone has no step counter sensor, so steps can't be counted.", null, null))
             return
         }
         if (!Perms.hasActivity(this)) {
-            box.addView(warning("Step counting needs the Physical activity permission.", "Allow") { askBasicPermissions() })
+            col.addView(warning("Step counting needs the Physical activity permission.", "Allow") { askBasicPermissions() })
         }
         if (!ignoringBattery()) {
-            box.addView(warning("Battery optimisation can stop step counting in the background.", "Fix") { requestBatteryExemption() })
+            col.addView(warning("Battery optimisation can stop step counting in the background.", "Fix") { requestBatteryExemption() })
         }
         if (!Prefs.heightSet(this)) {
-            box.addView(warning("Set your height in Settings for accurate walking distance.", "Settings") { show(2) })
+            col.addView(warning("Set your height in Settings for accurate walking distance.", "Settings") { show(2) })
         }
     }
 
@@ -244,15 +293,27 @@ class MainActivity : Activity() {
         val today = LocalDate.now()
         todayDate?.text = today.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", loc))
         val steps = Db.get(this).stepsOn(today)
-        r.goal = Prefs.goal(this)
+        val goal = Prefs.goal(this)
+        r.goal = goal
         r.steps = steps
-        walkText?.text = "Walking: ${Fmt.km(Prefs.stepsToM(this, steps))} km"
+        walkKm?.text = "${Fmt.km(Prefs.stepsToM(this, steps))} km"
+        val left = (goal - steps).coerceAtLeast(0)
+        walkLeft?.text = if (left == 0L) "Done ✓" else "${Fmt.int(left)} steps"
+
+        // Rebuild the streak pane only when it changes.
+        val s = Streak.compute(this)
+        val key = "${s.current}-${s.best}-${s.todayMet}-$goal"
+        if (key != lastStreakKey) {
+            lastStreakKey = key
+            streakBox?.removeAllViews()
+            streakBox?.addView(streakPane(s))
+        }
 
         val active = RideService.isActive(this)
         rideButton?.apply {
             text = if (active) "Stop ride" else "Start ride"
-            background = rounded(if (active) "#C62828" else "#2E7D32")
-            setTextColor(Color.WHITE)
+            background = rounded(if (active) pal.danger else pal.accent, 16)
+            setTextColor(if (active) Color.WHITE else pal.onAccent)
         }
         if (active) {
             val start = RideService.activeStart(this) ?: System.currentTimeMillis()
@@ -260,14 +321,43 @@ class MainActivity : Activity() {
             val dist = RideService.activeDistance(this)
             val avg = if (secs > 0) dist / secs * 3.6 else 0.0
             val gps = if (RideService.running && !RideService.gpsFix) "\nWaiting for GPS signal…" else ""
-            rideLive?.text = "Time ${Fmt.duration(secs)}   ·   ${Fmt.km(dist)} km   ·   ${Fmt.kmh(avg)} km/h$gps"
+            rideLive?.text = "${Fmt.duration(secs)}   ·   ${Fmt.km(dist)} km   ·   ${Fmt.kmh(avg)} km/h$gps"
+            rideLive?.visibility = View.VISIBLE
         } else {
-            rideLive?.text = ""
+            rideLive?.visibility = View.GONE
         }
         val (from, to) = dayRangeMs(today, today.plusDays(1))
         val rides = Db.get(this).rides(from, to)
         rideToday?.text = if (rides.isEmpty()) "No rides today" else
-            "Today: ${rides.size} ride(s), ${Fmt.km(rides.sumOf { it.distanceM })} km, ${Fmt.duration(rides.sumOf { it.durationS })}"
+            "Today: ${rides.size} ride(s) · ${Fmt.km(rides.sumOf { it.distanceM })} km · ${Fmt.duration(rides.sumOf { it.durationS })}"
+    }
+
+    private fun streakPane(s: Streak.S): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(pal.streakBg, 16)
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(10) }
+        }
+        box.addView(TextView(this).apply {
+            text = "🔥"
+            textSize = 30f
+            setPadding(0, 0, dp(12), 0)
+        })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(label(
+            if (s.current == 1) "1 day goal streak" else "${s.current} day goal streak",
+            19f, pal.streak
+        ).apply { setTypeface(null, Typeface.BOLD) })
+        val status = when {
+            s.todayMet -> "Today's goal met. Best: ${s.best} day(s)."
+            s.current > 0 -> "Meet today's goal to keep it going. Best: ${s.best} day(s)."
+            else -> "Reach your goal today to start a streak. Best: ${s.best} day(s)."
+        }
+        texts.addView(label(status, 14f, pal.sub))
+        box.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+        return box
     }
 
     private fun onRideButton() {
@@ -305,7 +395,7 @@ class MainActivity : Activity() {
         handler.postDelayed({ refreshToday() }, 300)
     }
 
-    // ---------- History ----------
+    // ---------- Dashboard ----------
 
     private fun periodStart(mode: Int, a: LocalDate): LocalDate = when (mode) {
         0 -> a
@@ -330,75 +420,71 @@ class MainActivity : Activity() {
 
     private fun periodLabel(mode: Int, start: LocalDate, end: LocalDate): String = when (mode) {
         0 -> start.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", loc))
-        1 -> {
-            val last = end.minusDays(1)
-            start.format(DateTimeFormatter.ofPattern("d MMM", loc)) + " – " +
-                last.format(DateTimeFormatter.ofPattern("d MMM yyyy", loc))
-        }
+        1 -> start.format(DateTimeFormatter.ofPattern("d MMM", loc)) + " – " +
+            end.minusDays(1).format(DateTimeFormatter.ofPattern("d MMM yyyy", loc))
         2 -> start.format(DateTimeFormatter.ofPattern("MMMM yyyy", loc))
         else -> start.year.toString()
     }
 
-    private fun showHistory() {
+    private fun showDashboard() {
         val today = LocalDate.now()
         val col = column()
 
+        // Period type
         val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("Day", "Week", "Month", "Year").forEachIndexed { i, t ->
-            modes.addView(Button(this).apply {
-                text = t
-                isAllCaps = false
-                background = rounded(if (i == histMode) "#2E7D32" else "#E0E0E0")
-                setTextColor(if (i == histMode) Color.WHITE else Color.parseColor("#212121"))
-                setOnClickListener { histMode = i; showHistory() }
-            }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+            modes.addView(chip(t, i == dashMode) { dashMode = i; showDashboard() },
+                LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
         col.addView(modes)
 
-        val start = periodStart(histMode, histAnchor)
-        val end = periodEnd(histMode, start)
+        // Period navigation
+        val start = periodStart(dashMode, dashAnchor)
+        val end = periodEnd(dashMode, start)
         val canNext = end <= today
-
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(4))
+            setPadding(0, dp(10), 0, dp(10))
         }
-        nav.addView(Button(this).apply {
-            text = "◀"
-            setOnClickListener { histAnchor = shift(histMode, start, -1); showHistory() }
-        }, LinearLayout.LayoutParams(dp(64), dp(48)))
-        nav.addView(label(periodLabel(histMode, start, end), 17f, "#212121").apply {
+        nav.addView(pill("‹", false) { dashAnchor = shift(dashMode, start, -1); showDashboard() }.apply { textSize = 24f },
+            LinearLayout.LayoutParams(dp(56), dp(44)))
+        nav.addView(label(periodLabel(dashMode, start, end), 17f, pal.text).apply {
             gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
-            setOnClickListener { histAnchor = today; showHistory() }
+            setOnClickListener { dashAnchor = today; showDashboard() }
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        nav.addView(Button(this).apply {
-            text = "▶"
-            isEnabled = canNext
+        nav.addView(pill("›", false) { if (canNext) { dashAnchor = shift(dashMode, start, 1); showDashboard() } }.apply {
+            textSize = 24f
             alpha = if (canNext) 1f else 0.3f
-            setOnClickListener { histAnchor = shift(histMode, start, 1); showHistory() }
-        }, LinearLayout.LayoutParams(dp(64), dp(48)))
+        }, LinearLayout.LayoutParams(dp(56), dp(44)))
         col.addView(nav)
 
         val db = Db.get(this)
         val stepsMap = db.stepsBetween(start, end)
         val (fromMs, toMs) = dayRangeMs(start, end)
         val rides = db.rides(fromMs, toMs)
+        val goal = Prefs.goal(this)
+
+        // Chart
+        col.addView(chartCard(start, end, today, stepsMap, goal))
+
+        // Streak
+        col.addView(streakPane(Streak.compute(this)))
 
         // Walking summary
         val totalSteps = stepsMap.values.sum()
         val lastCounted = if (end > today) today.plusDays(1) else end
-        val days = java.time.temporal.ChronoUnit.DAYS.between(start, lastCounted).coerceAtLeast(1)
-        val goal = Prefs.goal(this)
+        val days = ChronoUnit.DAYS.between(start, lastCounted).coerceAtLeast(1)
         val goalDays = stepsMap.values.count { it >= goal }
         col.addView(header("Walking"))
         val w = card()
-        w.addView(label("${Fmt.int(totalSteps)} steps   ·   ${Fmt.km(Prefs.stepsToM(this, totalSteps))} km", 18f, "#212121"))
-        if (histMode != 0) {
-            w.addView(label("Average ${Fmt.int(totalSteps / days)} steps/day   ·   goal reached on $goalDays day(s)", 15f, "#757575"))
+        w.addView(label("${Fmt.int(totalSteps)} steps", 24f, pal.text).apply { setTypeface(null, Typeface.BOLD) })
+        w.addView(label("${Fmt.km(Prefs.stepsToM(this, totalSteps))} km", 16f, pal.text))
+        if (dashMode != 0) {
+            w.addView(label("Average ${Fmt.int(totalSteps / days)} steps/day · goal met on $goalDays day(s)", 15f, pal.sub))
         } else {
-            w.addView(label(if (totalSteps >= goal) "Goal reached" else "Goal: ${Fmt.int(goal.toLong())}", 15f, "#757575"))
+            w.addView(label(if (totalSteps >= goal) "Goal reached ✓" else "Goal: ${Fmt.int(goal.toLong())}", 15f, pal.sub))
         }
         col.addView(w)
 
@@ -408,23 +494,23 @@ class MainActivity : Activity() {
         col.addView(header("Cycling"))
         val c = card()
         if (rides.isEmpty()) {
-            c.addView(label("No rides", 16f, "#757575"))
+            c.addView(label("No rides", 16f, pal.sub))
         } else {
-            c.addView(label("${rides.size} ride(s)   ·   ${Fmt.km(rideDist)} km", 18f, "#212121"))
+            c.addView(label("${Fmt.km(rideDist)} km", 24f, pal.text).apply { setTypeface(null, Typeface.BOLD) })
             val avg = if (rideSecs > 0) rideDist / rideSecs * 3.6 else 0.0
-            c.addView(label("Time ${Fmt.duration(rideSecs)}   ·   average ${Fmt.kmh(avg)} km/h", 15f, "#757575"))
+            c.addView(label("${rides.size} ride(s) · ${Fmt.duration(rideSecs)} · average ${Fmt.kmh(avg)} km/h", 15f, pal.sub))
         }
         col.addView(c)
 
-        // Breakdown
-        when (histMode) {
+        // Breakdown list
+        when (dashMode) {
             0 -> if (rides.isNotEmpty()) {
                 col.addView(header("Rides"))
                 val list = card()
                 val tf = DateTimeFormatter.ofPattern("HH:mm", loc)
                 for (r in rides) {
                     val t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(r.startMs), ZoneId.systemDefault())
-                    list.addView(label("${t.format(tf)}   ${Fmt.km(r.distanceM)} km   ${Fmt.duration(r.durationS)}   ${Fmt.kmh(r.avgKmh)} km/h", 15f, "#212121"))
+                    list.addView(row(t.format(tf), "${Fmt.km(r.distanceM)} km · ${Fmt.duration(r.durationS)} · ${Fmt.kmh(r.avgKmh)} km/h", false, null))
                 }
                 col.addView(list)
             }
@@ -437,11 +523,10 @@ class MainActivity : Activity() {
                     val s = stepsMap[d] ?: 0L
                     val (a, b) = dayRangeMs(d, d.plusDays(1))
                     val km = rides.filter { it.startMs in a until b }.sumOf { it.distanceM }
-                    val rideTxt = if (km > 0) "   ·   ride ${Fmt.km(km)} km" else ""
+                    val rideTxt = if (km > 0) " · ride ${Fmt.km(km)} km" else ""
                     val day = d
-                    list.addView(label("${d.format(df)}   ${Fmt.int(s)} steps$rideTxt", 15f, if (s >= goal) "#1B5E20" else "#212121").apply {
-                        setPadding(0, dp(6), 0, dp(6))
-                        setOnClickListener { histMode = 0; histAnchor = day; showHistory() }
+                    list.addView(row(d.format(df), "${Fmt.int(s)} steps$rideTxt", s >= goal) {
+                        dashMode = 0; dashAnchor = day; showDashboard()
                     })
                     d = d.plusDays(1)
                 }
@@ -457,11 +542,10 @@ class MainActivity : Activity() {
                     val s = stepsMap.filterKeys { it >= m && it < mEnd }.values.sum()
                     val (a, b) = dayRangeMs(m, mEnd)
                     val km = rides.filter { it.startMs in a until b }.sumOf { it.distanceM }
-                    val rideTxt = if (km > 0) "   ·   ride ${Fmt.km(km)} km" else ""
+                    val rideTxt = if (km > 0) " · ride ${Fmt.km(km)} km" else ""
                     val month = m
-                    list.addView(label("${m.format(mf)}   ${Fmt.int(s)} steps$rideTxt", 15f, "#212121").apply {
-                        setPadding(0, dp(6), 0, dp(6))
-                        setOnClickListener { histMode = 2; histAnchor = month; showHistory() }
+                    list.addView(row(m.format(mf), "${Fmt.int(s)} steps$rideTxt", false) {
+                        dashMode = 2; dashAnchor = month; showDashboard()
                     })
                     m = mEnd
                 }
@@ -471,35 +555,121 @@ class MainActivity : Activity() {
         setPage(col)
     }
 
+    private fun chartCard(start: LocalDate, end: LocalDate, today: LocalDate, stepsMap: Map<LocalDate, Long>, goal: Int): View {
+        val box = card()
+        val chart = BarChartView(this, pal)
+        var note: String? = null
+        val title: String
+        when (dashMode) {
+            0 -> {
+                title = "Steps by hour"
+                val h = Db.get(this).hourlyOn(start)
+                chart.values = h.map { it.toFloat() }
+                chart.labels = (0..23).map { if (it % 3 == 0) String.format(loc, "%02d", it) else "" }
+                chart.goal = null
+                if (h.all { it == 0L } && (stepsMap[start] ?: 0L) > 0L) {
+                    note = "No hourly detail for this day. Import from Health Connect may add it."
+                }
+            }
+            1 -> {
+                title = "Steps by day"
+                val days = (0 until 7).map { start.plusDays(it.toLong()) }
+                chart.values = days.map { (stepsMap[it] ?: 0L).toFloat() }
+                chart.labels = days.map { it.format(DateTimeFormatter.ofPattern("EEE", loc)) }
+                chart.goal = goal.toFloat()
+                chart.onBarClick = { i -> if (days[i] <= today) { dashMode = 0; dashAnchor = days[i]; showDashboard() } }
+            }
+            2 -> {
+                title = "Steps by day"
+                val n = ChronoUnit.DAYS.between(start, end).toInt()
+                val days = (0 until n).map { start.plusDays(it.toLong()) }
+                chart.values = days.map { (stepsMap[it] ?: 0L).toFloat() }
+                chart.labels = days.map { val dm = it.dayOfMonth; if (dm == 1 || dm % 5 == 0) dm.toString() else "" }
+                chart.goal = goal.toFloat()
+                chart.onBarClick = { i -> if (days[i] <= today) { dashMode = 0; dashAnchor = days[i]; showDashboard() } }
+            }
+            else -> {
+                title = "Average steps per day, by month"
+                val months = (0 until 12).map { start.plusMonths(it.toLong()) }
+                chart.values = months.map { m ->
+                    val mEnd = minOf(m.plusMonths(1), today.plusDays(1))
+                    val n = ChronoUnit.DAYS.between(m, mEnd)
+                    if (n <= 0) 0f else stepsMap.filterKeys { it >= m && it < mEnd }.values.sum().toFloat() / n
+                }
+                chart.labels = months.map { it.format(DateTimeFormatter.ofPattern("MMM", loc)).take(1) }
+                chart.goal = goal.toFloat()
+                chart.onBarClick = { i -> if (months[i] <= today) { dashMode = 2; dashAnchor = months[i]; showDashboard() } }
+            }
+        }
+        box.addView(label(title, 15f, pal.sub).apply { setTypeface(null, Typeface.BOLD) })
+        box.addView(chart, LinearLayout.LayoutParams(MATCH, dp(190)).apply { topMargin = dp(6) })
+        if (dashMode != 0) box.addView(label("Tap a bar to open it.", 12f, pal.sub))
+        note?.let { box.addView(label(it, 13f, pal.sub)) }
+        return box
+    }
+
     // ---------- Settings ----------
 
     private fun showSettings() {
         val col = column()
 
+        col.addView(header("Appearance"))
+        val a = card()
+        val themes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf("System", "Light", "Dark").forEachIndexed { i, t ->
+            themes.addView(chip(t, Prefs.theme(this) == i) {
+                if (Prefs.theme(this) != i) {
+                    Prefs.setTheme(this, i)
+                    tab = 2
+                    recreate()
+                }
+            }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        a.addView(themes)
+        col.addView(a)
+
         col.addView(header("Goal and height"))
         val g = card()
-        g.addView(label("Daily step goal", 15f, "#757575"))
+        g.addView(label("Daily step goal", 14f, pal.sub))
         val goalEdit = numberField(Prefs.goal(this).toString())
         g.addView(goalEdit)
-        g.addView(label("Height (cm) — used to estimate step length", 15f, "#757575"))
+        g.addView(label("Height (cm), used to estimate step length", 14f, pal.sub))
         val heightEdit = numberField(if (Prefs.heightSet(this)) Prefs.heightCm(this).toString() else "")
         heightEdit.hint = "e.g. 170"
         g.addView(heightEdit)
-        g.addView(button("Save") {
+        g.addView(pill("Save", true) {
             val goal = goalEdit.text.toString().toIntOrNull()
             val h = heightEdit.text.toString().toIntOrNull()
-            if (goal == null || goal !in 100..100_000) { toast("Goal must be between 100 and 100,000."); return@button }
-            if (h == null || h !in 100..250) { toast("Height must be between 100 and 250 cm."); return@button }
+            if (goal == null || goal !in 100..100_000) { toast("Goal must be between 100 and 100,000."); return@pill }
+            if (h == null || h !in 100..250) { toast("Height must be between 100 and 250 cm."); return@pill }
             Prefs.setGoal(this, goal)
             Prefs.setHeightCm(this, h)
             toast("Saved")
             showSettings()
-        })
+        }, buttonParams())
         g.addView(label(
             "Estimated step length: ${String.format(loc, "%.0f", Prefs.stepLengthM(this) * 100)} cm (height × 0.415).",
-            14f, "#757575"
+            13f, pal.sub
         ))
         col.addView(g)
+
+        col.addView(header("Reminders"))
+        val rm = card()
+        rm.addView(reminderRow(Reminders.GOAL, "Goal reminder", "Pop-up with steps left if the goal isn't met."))
+        rm.addView(reminderRow(Reminders.STREAK, "Streak alert", "Pop-up if the goal isn't met and a streak would end."))
+        if (!Reminders.canExact(this)) {
+            rm.addView(warning("Allow \"Alarms & reminders\" so reminders arrive on time.", "Allow") { requestExactAlarms() })
+        } else {
+            rm.addView(status("Exact reminder times allowed", true))
+        }
+        if (!Perms.hasNotifications(this)) {
+            rm.addView(warning("Notifications are off, so reminders can't be shown.", "Allow") { askBasicPermissions() })
+        }
+        rm.addView(pill("Show test reminders", false) {
+            Reminders.fire(this, Reminders.GOAL, force = true)
+            Reminders.fire(this, Reminders.STREAK, force = true)
+        }, buttonParams())
+        col.addView(rm)
 
         col.addView(header("Reliable step counting"))
         val r = card()
@@ -507,29 +677,66 @@ class MainActivity : Activity() {
         r.addView(status("Notifications permission", Perms.hasNotifications(this)))
         r.addView(status("Battery optimisation off", ignoringBattery()))
         r.addView(status("Step counting service running", StepService.running))
-        r.addView(button("Grant permissions") { askBasicPermissions() })
-        r.addView(button("Turn off battery optimisation") { requestBatteryExemption() })
-        r.addView(button("Xiaomi: Autostart") { openAutostart() })
-        r.addView(button("App info (battery: No restrictions)") { openAppInfo() })
+        r.addView(pill("Grant permissions", false) { askBasicPermissions() }, buttonParams())
+        r.addView(pill("Turn off battery optimisation", false) { requestBatteryExemption() }, buttonParams())
+        r.addView(pill("Xiaomi: Autostart", false) { openAutostart() }, buttonParams())
+        r.addView(pill("App info (battery: No restrictions)", false) { openAppInfo() }, buttonParams())
         val last = Db.get(this).getState("last_update")?.toLongOrNull()
         if (last != null) {
             val t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(last), ZoneId.systemDefault())
-            r.addView(label("Last step reading: ${t.format(DateTimeFormatter.ofPattern("d MMM HH:mm:ss", loc))}", 14f, "#757575"))
+            r.addView(label("Last step reading: ${t.format(DateTimeFormatter.ofPattern("d MMM HH:mm:ss", loc))}", 13f, pal.sub))
         }
         col.addView(r)
 
         col.addView(header("Data"))
         val d = card()
-        d.addView(label("All data stays on this phone. Export a CSV to keep a copy.", 15f, "#757575"))
-        d.addView(button("Export CSV") { exportCsv() })
-        d.addView(label("Import past daily steps from Health Connect. For each day, the larger total is kept, so steps are never counted twice.", 15f, "#757575"))
-        d.addView(button("Import from Health Connect") { startHealthImport() })
-        if (importStatus.isNotEmpty()) d.addView(label(importStatus, 14f, "#212121"))
+        d.addView(label("All data stays on this phone. Export a CSV to keep a copy.", 14f, pal.sub))
+        d.addView(pill("Export CSV", false) { exportCsv() }, buttonParams())
+        d.addView(label("Import past steps (daily and hourly) from Health Connect. For each day, the larger total is kept, so steps are never counted twice.", 14f, pal.sub).apply { setPadding(0, dp(10), 0, 0) })
+        d.addView(pill("Import from Health Connect", false) { startHealthImport() }, buttonParams())
+        if (importStatus.isNotEmpty()) d.addView(label(importStatus, 14f, pal.text))
         col.addView(d)
 
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
-        col.addView(label("Walk & Ride v$version", 13f, "#9E9E9E").apply { gravity = Gravity.CENTER })
+        col.addView(label("Walk & Ride v$version", 13f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0) })
         setPage(col)
+    }
+
+    private fun reminderRow(type: Int, title: String, desc: String): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(label(title, 16f, pal.text).apply { setTypeface(null, Typeface.BOLD) })
+        texts.addView(label(desc, 13f, pal.sub))
+        row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val mins = Prefs.reminderMinutes(this, type)
+        row.addView(pill(Fmt.hhmm(mins), false) {
+            TimePickerDialog(this, { _, h, m ->
+                Prefs.setReminderMinutes(this, type, h * 60 + m)
+                Reminders.schedule(this, type)
+                showSettings()
+            }, mins / 60, mins % 60, true).show()
+        }.apply { textSize = 16f }, LinearLayout.LayoutParams(dp(84), dp(44)).apply { setMargins(dp(8), 0, dp(8), 0) })
+        val sw = Switch(this).apply {
+            isChecked = Prefs.reminderOn(this@MainActivity, type)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(pal.accent, pal.sub)
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(pal.accentSoft, pal.track)
+            )
+            setOnCheckedChangeListener { _, on ->
+                Prefs.setReminderOn(this@MainActivity, type, on)
+                Reminders.schedule(this@MainActivity, type)
+            }
+        }
+        row.addView(sw)
+        return row
     }
 
     // ---------- Health Connect import ----------
@@ -558,9 +765,30 @@ class MainActivity : Activity() {
                     startActivityForResult(HealthImport.contract.createIntent(this@MainActivity, wanted), REQ_HEALTH)
                 }
             } catch (e: Exception) {
-                toast("Health Connect error: ${e.message}")
+                offerHealthConnectSettings("Health Connect error: ${e.message}")
             }
         }
+    }
+
+    /** Fallback when the permission prompt doesn't appear (seen on some Xiaomi phones). */
+    private fun offerHealthConnectSettings(message: String) {
+        AlertDialog.Builder(this)
+            .setMessage("$message\n\nYou can allow access in Health Connect: App permissions → Walk & Ride → Steps.")
+            .setPositiveButton("Open Health Connect") { _, _ ->
+                val actions = listOf(
+                    HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS,
+                    "android.health.connect.action.HEALTH_HOME_SETTINGS"
+                )
+                for (a in actions) {
+                    try {
+                        startActivity(Intent(a))
+                        return@setPositiveButton
+                    } catch (e: Exception) { }
+                }
+                toast("Couldn't open Health Connect. Open it from phone Settings.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun runImport() {
@@ -600,7 +828,7 @@ class MainActivity : Activity() {
         if (requestCode == REQ_HEALTH) {
             val granted = HealthImport.contract.parseResult(resultCode, data)
             if (HealthImport.STEPS_READ in granted) runImport()
-            else toast("Step access was not allowed in Health Connect.")
+            else offerHealthConnectSettings("Step access wasn't granted.")
             return
         }
         if (requestCode != REQ_EXPORT || resultCode != RESULT_OK) return
@@ -637,7 +865,7 @@ class MainActivity : Activity() {
 
     private fun csvNum(v: Double, decimals: Int): String = String.format(Locale.US, "%.${decimals}f", v)
 
-    // ---------- helpers ----------
+    // ---------- UI helpers ----------
 
     private fun dayRangeMs(from: LocalDate, toExcl: LocalDate): Pair<Long, Long> {
         val z = ZoneId.systemDefault()
@@ -646,11 +874,14 @@ class MainActivity : Activity() {
 
     private fun setPage(col: LinearLayout) {
         if (tab != 0) {
-            ring = null; walkText = null; warnBox = null; rideButton = null
-            rideLive = null; rideToday = null; todayDate = null
+            ring = null; walkKm = null; walkLeft = null; rideButton = null
+            rideLive = null; rideToday = null; todayDate = null; streakBox = null
         }
         content.removeAllViews()
-        content.addView(ScrollView(this).apply { addView(col) })
+        content.addView(ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(col)
+        })
     }
 
     private fun column() = LinearLayout(this).apply {
@@ -660,46 +891,100 @@ class MainActivity : Activity() {
 
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(12), dp(16), dp(12))
-        background = rounded("#FFFFFF")
-        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) }
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        background = rounded(pal.card, 18)
+        elevation = if (pal.dark) 0f else dp(1).toFloat()
+        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
     }
 
-    private fun header(t: String) = label(t, 14f, "#2E7D32").apply {
+    private fun tile(title: String, value: TextView): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = rounded(pal.accentSoft, 14)
+        }
+        box.addView(label(title, 13f, pal.sub).apply { gravity = Gravity.CENTER })
+        value.textSize = 18f
+        value.setTextColor(pal.text)
+        value.setTypeface(null, Typeface.BOLD)
+        value.gravity = Gravity.CENTER
+        box.addView(value)
+        return box
+    }
+
+    private fun header(t: String) = label(t, 13f, pal.accent).apply {
         setTypeface(null, Typeface.BOLD)
         isAllCaps = true
-        setPadding(dp(4), dp(16), 0, dp(6))
+        letterSpacing = 0.08f
+        setPadding(dp(6), dp(14), 0, dp(6))
     }
 
-    private fun label(t: String, size: Float, color: String) = TextView(this).apply {
+    private fun label(t: String, size: Float, color: Int) = TextView(this).apply {
         text = t
         textSize = size
-        setTextColor(Color.parseColor(color))
-        setPadding(0, dp(3), 0, dp(3))
+        setTextColor(color)
+        setPadding(0, dp(2), 0, dp(2))
+    }
+
+    private fun row(left: String, right: String, highlight: Boolean, onClick: (() -> Unit)?): View {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            if (onClick != null) setOnClickListener { onClick() }
+        }
+        r.addView(label(left, 15f, pal.sub), LinearLayout.LayoutParams(dp(110), WRAP))
+        r.addView(label(right, 15f, if (highlight) pal.accent else pal.text).apply {
+            if (highlight) setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (onClick != null) r.addView(label("›", 18f, pal.sub))
+        return r
     }
 
     private fun status(t: String, ok: Boolean) =
-        label((if (ok) "✓  " else "✗  ") + t, 15f, if (ok) "#1B5E20" else "#C62828")
+        label((if (ok) "✓  " else "✗  ") + t, 15f, if (ok) pal.accent else pal.danger)
 
-    private fun button(t: String, onClick: () -> Unit) = Button(this).apply {
+    private fun pill(t: String, filled: Boolean, onClick: () -> Unit) = TextView(this).apply {
         text = t
-        isAllCaps = false
+        textSize = 15f
+        gravity = Gravity.CENTER
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(if (filled) pal.onAccent else pal.accent)
+        background = rounded(if (filled) pal.accent else pal.accentSoft, 14)
+        isClickable = true
         setOnClickListener { onClick() }
     }
+
+    private fun chip(t: String, selected: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = t
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(if (selected) pal.onAccent else pal.text)
+        background = rounded(if (selected) pal.accent else pal.chip, 21)
+        setOnClickListener { onClick() }
+    }
+
+    private fun buttonParams() = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
 
     private fun warning(t: String, action: String?, onClick: (() -> Unit)?): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(8), dp(8))
-            background = rounded("#FFF3E0")
-            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            background = rounded(pal.warnBg, 14)
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(6) }
         }
-        box.addView(label(t, 14f, "#E65100"), LinearLayout.LayoutParams(0, WRAP, 1f))
+        box.addView(label(t, 14f, pal.warnText), LinearLayout.LayoutParams(0, WRAP, 1f))
         if (action != null && onClick != null) {
-            box.addView(Button(this).apply {
+            box.addView(TextView(this).apply {
                 text = action
-                isAllCaps = false
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(pal.warnText)
+                setPadding(dp(12), dp(8), dp(4), dp(8))
                 setOnClickListener { onClick() }
             })
         }
@@ -710,11 +995,14 @@ class MainActivity : Activity() {
         setText(v)
         inputType = InputType.TYPE_CLASS_NUMBER
         textSize = 18f
+        setTextColor(pal.text)
+        setHintTextColor(pal.sub)
+        backgroundTintList = ColorStateList.valueOf(pal.accent)
     }
 
-    private fun rounded(color: String) = GradientDrawable().apply {
-        setColor(Color.parseColor(color))
-        cornerRadius = dp(12).toFloat()
+    private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()

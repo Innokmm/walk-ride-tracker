@@ -11,10 +11,14 @@ import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateGroupByDurationRequest
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import java.time.Duration
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.Period
+import java.time.ZoneId
 
 /**
  * One-way import of daily step totals from Health Connect.
@@ -83,22 +87,53 @@ object HealthImport {
                 if (oldest == null || day < oldest) oldest = day
                 if (db.mergeStepsMax(day, n)) updated++
             }
+            if (any) importHourly(db, client, start, end)
             emptyChunks = if (any) 0 else emptyChunks + 1
             if (emptyChunks >= 4) break // a year with no data: assume nothing older
             end = start
         }
         return Result(updated, found, oldest, stoppedEarly)
     }
+
+    /** Hourly detail for the Day chart, read in 15-day pieces. Failures are ignored. */
+    private suspend fun importHourly(db: Db, client: HealthConnectClient, from: LocalDate, toExcl: LocalDate) {
+        val zone = ZoneId.systemDefault()
+        var s = from
+        while (s < toExcl) {
+            val e = minOf(s.plusDays(15), toExcl)
+            try {
+                val groups = client.aggregateGroupByDuration(
+                    AggregateGroupByDurationRequest(
+                        metrics = setOf(StepsRecord.COUNT_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(
+                            s.atStartOfDay(zone).toInstant(), e.atStartOfDay(zone).toInstant()
+                        ),
+                        timeRangeSlicer = Duration.ofHours(1)
+                    )
+                )
+                for (g in groups) {
+                    val n = g.result[StepsRecord.COUNT_TOTAL] ?: continue
+                    if (n <= 0) continue
+                    val t = LocalDateTime.ofInstant(g.startTime, zone)
+                    db.mergeHourlyMax(t.toLocalDate(), t.hour, n)
+                }
+            } catch (ex: Exception) {
+                return
+            }
+            s = e
+        }
+    }
 }
 
 /** Shown by Health Connect when the user asks why Walk & Ride wants access. */
 class PermissionsRationaleActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(if (Palette.isDark(this)) R.style.AppTheme_Dark else R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
         val d = resources.displayMetrics.density
         val t = TextView(this).apply {
             textSize = 17f
-            setTextColor(Color.parseColor("#212121"))
+            setTextColor(if (Palette.isDark(this@PermissionsRationaleActivity)) Color.parseColor("#E6EEE8") else Color.parseColor("#1C2B22"))
             setPadding((24 * d).toInt(), (48 * d).toInt(), (24 * d).toInt(), (24 * d).toInt())
             text = "Walk & Ride and Health Connect\n\n" +
                 "Walk & Ride reads your daily step counts from Health Connect only when you tap " +
