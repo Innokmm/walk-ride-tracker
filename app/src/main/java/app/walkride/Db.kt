@@ -133,6 +133,23 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "walkride.db"
 
     fun allRides(): List<Ride> = rides(0, Long.MAX_VALUE)
 
+    /** Adds a restored ride unless one with the same start time already exists. */
+    fun addRideIfMissing(startMs: Long, endMs: Long, distanceM: Double): Boolean {
+        val exists = readableDatabase.rawQuery("SELECT 1 FROM rides WHERE start_ms=?", arrayOf(startMs.toString())).use { it.moveToFirst() }
+        if (exists) return false
+        addRide(startMs, endMs, distanceM)
+        return true
+    }
+
+    /** All hourly rows as (day, hour, steps). */
+    fun allHourly(): List<Triple<String, Int, Long>> {
+        val out = ArrayList<Triple<String, Int, Long>>()
+        readableDatabase.rawQuery("SELECT day, hour, steps FROM steps_hourly WHERE steps>0 ORDER BY day, hour", null).use {
+            while (it.moveToNext()) out.add(Triple(it.getString(0), it.getInt(1), it.getLong(2)))
+        }
+        return out
+    }
+
     companion object {
         @Volatile private var inst: Db? = null
         fun get(ctx: Context): Db =

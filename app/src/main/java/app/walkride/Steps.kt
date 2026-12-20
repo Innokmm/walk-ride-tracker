@@ -131,6 +131,8 @@ object Notif {
     const val CH_STREAK_ALERT = "streak_alert"
     const val ID_GOAL_REMINDER = 3
     const val ID_STREAK_ALERT = 4
+    const val CH_BACKUP = "backup"
+    const val ID_BACKUP = 5
 
     fun reminder(ctx: Context, channel: String, title: String, text: String): Notification =
         NotificationCompat.Builder(ctx, channel)
@@ -150,6 +152,7 @@ object Notif {
         nm.createNotificationChannel(NotificationChannel(CH_RIDE, "Ride in progress", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_GOAL_REMINDER, "Goal reminder", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CH_STREAK_ALERT, "Streak alert", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_BACKUP, "Backup", NotificationManager.IMPORTANCE_HIGH))
     }
 
     private fun openApp(ctx: Context): PendingIntent =
@@ -307,5 +310,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Starter.startAll(ctx)
         Reminders.scheduleAll(ctx)
+        BackupWorker.schedule(ctx)
     }
 }

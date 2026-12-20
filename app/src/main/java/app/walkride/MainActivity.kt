@@ -32,7 +32,9 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.health.connect.client.HealthConnectClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
@@ -121,6 +123,7 @@ class MainActivity : Activity() {
         styleSystemBars() // must run after setContentView: the window decor exists only then
         askBasicPermissions()
         Reminders.scheduleAll(this)
+        BackupWorker.schedule(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -282,6 +285,12 @@ class MainActivity : Activity() {
         }
         if (!ignoringBattery()) {
             col.addView(warning("Battery optimisation can stop step counting in the background.", "Fix") { requestBatteryExemption() })
+        }
+        if (BackupPrefs.overdue(this)) {
+            col.addView(warning("No backup for ${BackupPrefs.daysWithout(this)} days.", "Use mobile data") {
+                BackupWorker.runNow(this, mobile = true)
+                toast("Backup started")
+            })
         }
         if (!Prefs.heightSet(this)) {
             col.addView(warning("Set your height in Settings for accurate walking distance.", "Settings") { show(2) })
@@ -688,6 +697,9 @@ class MainActivity : Activity() {
         }
         col.addView(r)
 
+        col.addView(header("GitHub backup"))
+        col.addView(backupCard())
+
         col.addView(header("Data"))
         val d = card()
         d.addView(label("All data stays on this phone. Export a CSV to keep a copy.", 14f, pal.sub))
@@ -737,6 +749,116 @@ class MainActivity : Activity() {
         }
         row.addView(sw)
         return row
+    }
+
+    // ---------- GitHub backup ----------
+
+    private var backupBusy = ""
+
+    private fun backupCard(): View {
+        val b = card()
+        b.addView(label("Keeps a copy of your steps and rides in your own private GitHub repository, as monthly CSV files. Only changed months are uploaded.", 14f, pal.sub))
+
+        val sw = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        sw.addView(label("Daily backup (Wi-Fi only)", 16f, pal.text).apply { setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        sw.addView(themedSwitch(BackupPrefs.enabled(this)) { on ->
+            if (on && (BackupPrefs.repo(this).isBlank() || !BackupPrefs.hasToken(this))) {
+                toast("Save the repository and token first.")
+                showSettings()
+                return@themedSwitch
+            }
+            BackupPrefs.setEnabled(this, on)
+            BackupWorker.schedule(this)
+            showSettings()
+        })
+        b.addView(sw)
+
+        val last = BackupPrefs.lastSuccess(this)
+        val lastTxt = if (last == 0L) "Last backup: never" else {
+            val t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(last), ZoneId.systemDefault())
+            "Last backup: " + t.format(DateTimeFormatter.ofPattern("d MMM HH:mm", loc)) + (BackupPrefs.lastResult(this)?.let { " · $it" } ?: "")
+        }
+        b.addView(label(lastTxt, 13f, pal.sub))
+        BackupPrefs.lastError(this)?.let { b.addView(label("Last error: $it", 13f, pal.danger)) }
+        if (backupBusy.isNotEmpty()) b.addView(label(backupBusy, 14f, pal.text))
+
+        b.addView(label("Repository (owner/name)", 14f, pal.sub).apply { setPadding(0, dp(10), 0, 0) })
+        val repoEdit = EditText(this).apply {
+            setText(BackupPrefs.repo(this@MainActivity))
+            hint = "owner/walk-ride-data"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            textSize = 16f
+            setTextColor(pal.text); setHintTextColor(pal.sub)
+            backgroundTintList = ColorStateList.valueOf(pal.accent)
+        }
+        b.addView(repoEdit)
+        b.addView(label(if (BackupPrefs.hasToken(this)) "GitHub token: saved ✓ (leave blank to keep it)" else "GitHub token (fine-grained, this repository only)", 14f, pal.sub))
+        val tokenEdit = EditText(this).apply {
+            hint = if (BackupPrefs.hasToken(this@MainActivity)) "••••••••" else "github_pat_…"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            textSize = 16f
+            setTextColor(pal.text); setHintTextColor(pal.sub)
+            backgroundTintList = ColorStateList.valueOf(pal.accent)
+        }
+        b.addView(tokenEdit)
+        b.addView(label("The token is stored encrypted on this phone and is only sent to GitHub.", 12f, pal.sub))
+
+        b.addView(pill("Save and test connection", true) {
+            BackupPrefs.setRepo(this, repoEdit.text.toString())
+            val t = tokenEdit.text.toString()
+            if (t.isNotBlank()) BackupPrefs.setToken(this, t)
+            runBackupTask("Testing connection…") { Backup.check(applicationContext); "Connection OK. Backup can be turned on." }
+        }, buttonParams())
+        b.addView(pill("Back up now (Wi-Fi)", false) {
+            BackupWorker.runNow(this, mobile = false)
+            toast("Backup will run when Wi-Fi is connected.")
+        }, buttonParams())
+        b.addView(pill("Back up now (mobile data)", false) {
+            runBackupTask("Backing up…") { Backup.run(applicationContext) }
+        }, buttonParams())
+        b.addView(pill("Restore from GitHub", false) {
+            AlertDialog.Builder(this)
+                .setMessage("Merge the backup into this phone? Larger step totals are kept and missing rides are added. Nothing is deleted.")
+                .setPositiveButton("Restore") { _, _ -> runBackupTask("Restoring…") { Backup.restore(applicationContext) } }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }, buttonParams())
+        b.addView(pill("Re-upload all months", false) {
+            runBackupTask("Uploading all months…") { Backup.run(applicationContext, force = true) }
+        }, buttonParams())
+        return b
+    }
+
+    private fun runBackupTask(busy: String, task: () -> String) {
+        backupBusy = busy
+        if (tab == 2) showSettings()
+        scope.launch {
+            val msg = try {
+                withContext(Dispatchers.IO) { task() }
+            } catch (e: Exception) {
+                BackupPrefs.setLastError(applicationContext, e.message ?: e.toString())
+                "Failed: ${e.message}"
+            }
+            backupBusy = msg
+            if (tab == 2) showSettings()
+        }
+    }
+
+    private fun themedSwitch(checked: Boolean, onChange: (Boolean) -> Unit) = Switch(this).apply {
+        isChecked = checked
+        thumbTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(pal.accent, pal.sub)
+        )
+        trackTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(pal.accentSoft, pal.track)
+        )
+        setOnCheckedChangeListener { _, on -> onChange(on) }
     }
 
     // ---------- Health Connect import ----------
