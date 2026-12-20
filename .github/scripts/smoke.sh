@@ -4,7 +4,6 @@ set -u
 PKG=app.walkride
 NEW=$(ls new/*.apk | head -1)
 adb wait-for-device
-adb logcat -c
 
 open_tabs() {
   for t in 0 1 2 0; do
@@ -23,6 +22,7 @@ if ls old/*.apk >/dev/null 2>&1; then
 fi
 
 echo "== Installing new build $NEW"
+adb logcat -c   # only crashes from the new build count
 adb install -r "$NEW"
 adb shell pm grant $PKG android.permission.ACTIVITY_RECOGNITION || true
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true

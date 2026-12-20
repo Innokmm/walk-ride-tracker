@@ -85,7 +85,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0).coerceIn(0, 2)
         Notif.ensureChannels(this)
-        styleSystemBars()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -119,6 +118,7 @@ class MainActivity : Activity() {
             }
         }
         setContentView(root)
+        styleSystemBars() // must run after setContentView: the window decor exists only then
         askBasicPermissions()
         Reminders.scheduleAll(this)
     }
