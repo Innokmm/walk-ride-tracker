@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +33,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.widget.doAfterTextChanged
 import androidx.health.connect.client.HealthConnectClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -55,6 +58,11 @@ class MainActivity : Activity() {
     private val tabViews = ArrayList<TextView>()
     private var tab = 0
     private var importStatus = ""
+    private var pageTab = -1
+    private var goalDraft: String? = null
+    private var heightDraft: String? = null
+    private var repoDraft: String? = null
+    private var tokenDraft: String? = null
 
     // Dashboard state
     private var dashMode = 0 // 0 day, 1 week, 2 month, 3 year
@@ -75,6 +83,7 @@ class MainActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             if (tab == 0) refreshToday()
+            if (tab == 2 && System.currentTimeMillis() / 1000 % 2 == 0L) refreshBackupStatus()
             handler.postDelayed(this, 1000)
         }
     }
@@ -86,6 +95,9 @@ class MainActivity : Activity() {
         setTheme(if (pal.dark) R.style.AppTheme_Dark else R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0).coerceIn(0, 2)
+        goalDraft = savedInstanceState?.getString("goalDraft")
+        heightDraft = savedInstanceState?.getString("heightDraft")
+        repoDraft = savedInstanceState?.getString("repoDraft")
         Notif.ensureChannels(this)
 
         val root = LinearLayout(this).apply {
@@ -129,6 +141,9 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab)
+        goalDraft?.let { outState.putString("goalDraft", it) }
+        heightDraft?.let { outState.putString("heightDraft", it) }
+        repoDraft?.let { outState.putString("repoDraft", it) }
     }
 
     @Suppress("DEPRECATION")
@@ -640,10 +655,12 @@ class MainActivity : Activity() {
         col.addView(header("Goal and height"))
         val g = card()
         g.addView(label("Daily step goal", 14f, pal.sub))
-        val goalEdit = numberField(Prefs.goal(this).toString())
+        val goalEdit = numberField(goalDraft ?: Prefs.goal(this).toString())
+        goalEdit.doAfterTextChanged { goalDraft = it?.toString() }
         g.addView(goalEdit)
         g.addView(label("Height (cm), used to estimate step length", 14f, pal.sub))
-        val heightEdit = numberField(if (Prefs.heightSet(this)) Prefs.heightCm(this).toString() else "")
+        val heightEdit = numberField(heightDraft ?: if (Prefs.heightSet(this)) Prefs.heightCm(this).toString() else "")
+        heightEdit.doAfterTextChanged { heightDraft = it?.toString() }
         heightEdit.hint = "e.g. 170"
         g.addView(heightEdit)
         g.addView(pill("Save", true) {
@@ -653,7 +670,9 @@ class MainActivity : Activity() {
             if (h == null || h !in 100..250) { toast("Height must be between 100 and 250 cm."); return@pill }
             Prefs.setGoal(this, goal)
             Prefs.setHeightCm(this, h)
-            toast("Saved")
+            goalDraft = null
+            heightDraft = null
+            toast("Saved: goal ${Fmt.int(goal.toLong())} steps, height $h cm")
             showSettings()
         }, buttonParams())
         g.addView(label(
@@ -753,7 +772,18 @@ class MainActivity : Activity() {
 
     // ---------- GitHub backup ----------
 
-    private var backupBusy = ""
+    private var backupBusy = false
+    private var backupStatus: TextView? = null
+    private var backupError: TextView? = null
+    private var lastSeenBackupAt = 0L
+    private var lastSeenErrorAt = 0L
+
+    private fun onWifiNow(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
 
     private fun backupCard(): View {
         val b = card()
@@ -773,49 +803,77 @@ class MainActivity : Activity() {
             }
             BackupPrefs.setEnabled(this, on)
             BackupWorker.schedule(this)
-            showSettings()
+            toast(if (on) "Daily backup turned on" else "Daily backup turned off")
+            refreshBackupStatus()
         })
         b.addView(sw)
 
-        val last = BackupPrefs.lastSuccess(this)
-        val lastTxt = if (last == 0L) "Last backup: never" else {
-            val t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(last), ZoneId.systemDefault())
-            "Last backup: " + t.format(DateTimeFormatter.ofPattern("d MMM HH:mm", loc)) + (BackupPrefs.lastResult(this)?.let { " · $it" } ?: "")
+        // Live status panel (updated every 2 seconds while Settings is open).
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(pal.accentSoft, 12)
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(4); bottomMargin = dp(4) }
         }
-        b.addView(label(lastTxt, 13f, pal.sub))
-        BackupPrefs.lastError(this)?.let { b.addView(label("Last error: $it", 13f, pal.danger)) }
-        if (backupBusy.isNotEmpty()) b.addView(label(backupBusy, 14f, pal.text))
+        backupStatus = label("", 14f, pal.text).also { panel.addView(it) }
+        backupError = label("", 13f, pal.danger).also { panel.addView(it) }
+        b.addView(panel)
+        lastSeenBackupAt = BackupPrefs.lastSuccess(this)
+        lastSeenErrorAt = BackupPrefs.lastErrorAt(this)
+        refreshBackupStatus()
 
         b.addView(label("Repository (owner/name)", 14f, pal.sub).apply { setPadding(0, dp(10), 0, 0) })
         val repoEdit = EditText(this).apply {
-            setText(BackupPrefs.repo(this@MainActivity))
+            setText(repoDraft ?: BackupPrefs.repo(this@MainActivity))
             hint = "owner/walk-ride-data"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             textSize = 16f
             setTextColor(pal.text); setHintTextColor(pal.sub)
             backgroundTintList = ColorStateList.valueOf(pal.accent)
+            doAfterTextChanged { repoDraft = it?.toString() }
         }
         b.addView(repoEdit)
         b.addView(label(if (BackupPrefs.hasToken(this)) "GitHub token: saved ✓ (leave blank to keep it)" else "GitHub token (fine-grained, this repository only)", 14f, pal.sub))
         val tokenEdit = EditText(this).apply {
+            setText(tokenDraft ?: "")
             hint = if (BackupPrefs.hasToken(this@MainActivity)) "••••••••" else "github_pat_…"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             textSize = 16f
             setTextColor(pal.text); setHintTextColor(pal.sub)
             backgroundTintList = ColorStateList.valueOf(pal.accent)
+            doAfterTextChanged { tokenDraft = it?.toString() }
         }
         b.addView(tokenEdit)
         b.addView(label("The token is stored encrypted on this phone and is only sent to GitHub.", 12f, pal.sub))
 
         b.addView(pill("Save and test connection", true) {
-            BackupPrefs.setRepo(this, repoEdit.text.toString())
+            val repo = repoEdit.text.toString().trim()
+            if (!repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
+                toast("Repository must look like owner/name.")
+                return@pill
+            }
+            BackupPrefs.setRepo(this, repo)
             val t = tokenEdit.text.toString()
             if (t.isNotBlank()) BackupPrefs.setToken(this, t)
-            runBackupTask("Testing connection…") { Backup.check(applicationContext); "Connection OK. Backup can be turned on." }
+            if (!BackupPrefs.hasToken(this)) {
+                toast("Enter the GitHub token.")
+                return@pill
+            }
+            repoDraft = null
+            tokenDraft = null
+            runBackupTask("Saved. Testing connection…") {
+                Backup.check(applicationContext)
+                "Connection OK. Repository and token saved."
+            }
         }, buttonParams())
         b.addView(pill("Back up now (Wi-Fi)", false) {
-            BackupWorker.runNow(this, mobile = false)
-            toast("Backup will run when Wi-Fi is connected.")
+            if (onWifiNow()) {
+                runBackupTask("Backing up over Wi-Fi…") { Backup.run(applicationContext) }
+            } else {
+                BackupWorker.runNow(this, mobile = false)
+                toast("Not on Wi-Fi now. Backup will start when Wi-Fi connects.")
+                refreshBackupStatus()
+            }
         }, buttonParams())
         b.addView(pill("Back up now (mobile data)", false) {
             runBackupTask("Backing up…") { Backup.run(applicationContext) }
@@ -833,18 +891,71 @@ class MainActivity : Activity() {
         return b
     }
 
+    private fun fmtWhen(ms: Long): String {
+        val t = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), ZoneId.systemDefault())
+        val d = t.toLocalDate()
+        val today = LocalDate.now()
+        val day = when (d) {
+            today -> "today"
+            today.minusDays(1) -> "yesterday"
+            today.plusDays(1) -> "tomorrow"
+            else -> d.format(DateTimeFormatter.ofPattern("EEE d MMM", loc))
+        }
+        return "$day at " + t.format(DateTimeFormatter.ofPattern("HH:mm", loc))
+    }
+
+    /** Rebuilds only the status text, so the screen doesn't jump. */
+    private fun refreshBackupStatus() {
+        val view = backupStatus ?: return
+        val ctx = applicationContext
+        scope.launch {
+            val (daily, now) = withContext(Dispatchers.IO) { BackupWorker.status(ctx) }
+            if (backupStatus !== view) return@launch
+            val lines = ArrayList<String>()
+            val last = BackupPrefs.lastSuccess(ctx)
+            lines.add(if (last == 0L) "Last backup: never" else
+                "✓ Last backup: ${fmtWhen(last)}" + (BackupPrefs.lastResult(ctx)?.let { "\n   $it" } ?: ""))
+            when {
+                !BackupPrefs.enabled(ctx) -> lines.add("Daily backup: off")
+                daily != null && daily > 0L -> lines.add("Next daily backup: ${fmtWhen(daily)} or later, when on Wi-Fi")
+                else -> lines.add("Daily backup: on (runs once a day on Wi-Fi)")
+            }
+            if (backupBusy) lines.add("⟳ Working…")
+            else if (now != null) lines.add(now)
+            view.text = lines.joinToString("\n")
+            val err = BackupPrefs.lastError(ctx)
+            backupError?.text = if (err != null) "Last error (${fmtWhen(BackupPrefs.lastErrorAt(ctx))}): $err" else ""
+            backupError?.visibility = if (err != null) View.VISIBLE else View.GONE
+
+            // Pop-up when a background backup finishes while this screen is open.
+            val ok = BackupPrefs.lastSuccess(ctx)
+            val errAt = BackupPrefs.lastErrorAt(ctx)
+            if (!backupBusy && ok > lastSeenBackupAt) {
+                lastSeenBackupAt = ok
+                toast("Backup done. " + (BackupPrefs.lastResult(ctx) ?: ""))
+            } else if (!backupBusy && errAt > lastSeenErrorAt) {
+                lastSeenErrorAt = errAt
+                toast("Backup failed: ${BackupPrefs.lastError(ctx)}")
+            }
+        }
+    }
+
     private fun runBackupTask(busy: String, task: () -> String) {
-        backupBusy = busy
-        if (tab == 2) showSettings()
+        backupBusy = true
+        toast(busy)
+        refreshBackupStatus()
         scope.launch {
             val msg = try {
-                withContext(Dispatchers.IO) { task() }
+                "✓ " + withContext(Dispatchers.IO) { task() }
             } catch (e: Exception) {
                 BackupPrefs.setLastError(applicationContext, e.message ?: e.toString())
                 "Failed: ${e.message}"
             }
-            backupBusy = msg
-            if (tab == 2) showSettings()
+            backupBusy = false
+            lastSeenBackupAt = BackupPrefs.lastSuccess(applicationContext)
+            lastSeenErrorAt = BackupPrefs.lastErrorAt(applicationContext)
+            toast(msg)
+            if (tab == 2) showSettings() else refreshBackupStatus()
         }
     }
 
@@ -995,15 +1106,22 @@ class MainActivity : Activity() {
     }
 
     private fun setPage(col: LinearLayout) {
+        // Keep the scroll position when the same tab is rebuilt (e.g. after saving or returning to the app).
+        val oldScroll = (content.getChildAt(0) as? ScrollView)?.scrollY ?: 0
+        val keepScroll = pageTab == tab
+        pageTab = tab
+        if (tab != 2) { backupStatus = null; backupError = null }
         if (tab != 0) {
             ring = null; walkKm = null; walkLeft = null; rideButton = null
             rideLive = null; rideToday = null; todayDate = null; streakBox = null
         }
         content.removeAllViews()
-        content.addView(ScrollView(this).apply {
+        val sv = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             addView(col)
-        })
+        }
+        content.addView(sv)
+        if (keepScroll && oldScroll > 0) sv.post { sv.scrollTo(0, oldScroll) }
     }
 
     private fun column() = LinearLayout(this).apply {

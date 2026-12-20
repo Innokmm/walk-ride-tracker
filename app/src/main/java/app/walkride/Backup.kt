@@ -15,6 +15,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -89,7 +90,9 @@ object BackupPrefs {
     fun lastSuccess(ctx: Context) = p(ctx).getLong("last_ok", 0L)
     fun setLastSuccess(ctx: Context, v: Long) = p(ctx).edit().putLong("last_ok", v).remove("last_error").apply()
     fun lastError(ctx: Context): String? = p(ctx).getString("last_error", null)
-    fun setLastError(ctx: Context, v: String) = p(ctx).edit().putString("last_error", v).apply()
+    fun setLastError(ctx: Context, v: String) =
+        p(ctx).edit().putString("last_error", v).putLong("last_error_at", System.currentTimeMillis()).apply()
+    fun lastErrorAt(ctx: Context) = p(ctx).getLong("last_error_at", 0L)
     fun lastResult(ctx: Context): String? = p(ctx).getString("last_result", null)
     fun setLastResult(ctx: Context, v: String) = p(ctx).edit().putString("last_result", v).apply()
     fun lastOverdueNotice(ctx: Context) = p(ctx).getLong("last_notice", 0L)
@@ -329,6 +332,27 @@ class BackupWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
                 CHECK, ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<BackupCheckWorker>(6, TimeUnit.HOURS).build()
             )
+        }
+
+        /**
+         * Returns (next daily run time in ms or null, text about a pending manual backup or null).
+         * Must be called off the main thread.
+         */
+        fun status(ctx: Context): Pair<Long?, String?> {
+            val wm = WorkManager.getInstance(ctx)
+            val daily = try {
+                wm.getWorkInfosForUniqueWork(DAILY).get()
+                    .firstOrNull { !it.state.isFinished }?.nextScheduleTimeMillis
+                    ?.takeIf { it in 1 until Long.MAX_VALUE }
+            } catch (e: Exception) { null }
+            val now = try {
+                when (wm.getWorkInfosForUniqueWork(NOW).get().firstOrNull()?.state) {
+                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "⏳ Backup queued: waiting for a connection"
+                    WorkInfo.State.RUNNING -> "⟳ Backing up…"
+                    else -> null
+                }
+            } catch (e: Exception) { null }
+            return daily to now
         }
 
         /** mobile = true allows any connection (mobile data); false waits for Wi-Fi. */
