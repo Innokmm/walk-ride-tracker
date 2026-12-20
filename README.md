@@ -18,6 +18,10 @@ up and restarts it, and the app restarts itself after a reboot.
 On Xiaomi/Redmi phones, also enable **Autostart** and set battery to **No restrictions**
 (Settings tab has shortcuts).
 
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for ideas being considered.
+
 ## Builds
 
 GitHub Actions builds a debug-signed APK. Each version tag (`v1.0.0`, `v1.1.0`, …) is published as
