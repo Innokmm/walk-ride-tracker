@@ -1,11 +1,12 @@
 name: Build APK
 
+# Every push to main builds the APK. If the app's versionName (app/build.gradle.kts)
+# has no release yet, a new release "v<versionName>" is published with the APK.
+# Existing releases are never changed.
+
 on:
   push:
     branches: [main]
-    tags: ['v*']
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +17,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="v$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)"
+          echo "tag=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "$V" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $V already exists; it will not be changed."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-java@v4
         with:
@@ -30,16 +45,19 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Name APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk "walk-ride-tracker-${GITHUB_REF_NAME}.apk"
+        run: cp app/build/outputs/apk/debug/app-debug.apk "walk-ride-tracker-${{ steps.ver.outputs.tag }}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apk-${{ github.ref_name }}
+          name: apk-${{ steps.ver.outputs.tag }}-${{ github.run_number }}
           path: walk-ride-tracker-*.apk
 
       - name: Publish release
-        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        if: steps.ver.outputs.exists == 'false' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.ver.outputs.tag }}
           files: walk-ride-tracker-*.apk
-          tag_name: ${{ github.ref_name }}
+          body: Debug-signed APK. Download it on your phone and open it to install.
