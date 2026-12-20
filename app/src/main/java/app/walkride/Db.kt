@@ -44,6 +44,16 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "walkride.db"
         db.execSQL("UPDATE steps SET steps=steps+? WHERE day=?", arrayOf<Any>(n, day))
     }
 
+    /** Keeps the larger of the saved and imported totals, so nothing is counted twice. */
+    fun mergeStepsMax(day: LocalDate, n: Long): Boolean {
+        val before = stepsOn(day)
+        if (n <= before) return false
+        val w = writableDatabase
+        w.execSQL("INSERT OR IGNORE INTO steps(day,steps) VALUES(?,0)", arrayOf<Any>(day.toString()))
+        w.execSQL("UPDATE steps SET steps=? WHERE day=?", arrayOf<Any>(n, day.toString()))
+        return true
+    }
+
     fun stepsOn(day: LocalDate): Long =
         readableDatabase.rawQuery("SELECT steps FROM steps WHERE day=?", arrayOf(day.toString())).use {
             if (it.moveToFirst()) it.getLong(0) else 0L

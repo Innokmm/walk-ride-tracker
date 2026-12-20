@@ -35,10 +35,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
+import androidx.health.connect.client.HealthConnectClient
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private val scope = MainScope()
+    private var importStatus = ""
     private lateinit var content: FrameLayout
     private val tabButtons = ArrayList<Button>()
     private var tab = 0
@@ -111,6 +117,11 @@ class MainActivity : Activity() {
         handler.removeCallbacks(tick)
         handler.post(tick)
         show(tab)
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -511,11 +522,62 @@ class MainActivity : Activity() {
         val d = card()
         d.addView(label("All data stays on this phone. Export a CSV to keep a copy.", 15f, "#757575"))
         d.addView(button("Export CSV") { exportCsv() })
+        d.addView(label("Import past daily steps from Health Connect. For each day, the larger total is kept, so steps are never counted twice.", 15f, "#757575"))
+        d.addView(button("Import from Health Connect") { startHealthImport() })
+        if (importStatus.isNotEmpty()) d.addView(label(importStatus, 14f, "#212121"))
         col.addView(d)
 
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
         col.addView(label("Walk & Ride v$version", 13f, "#9E9E9E").apply { gravity = Gravity.CENTER })
         setPage(col)
+    }
+
+    // ---------- Health Connect import ----------
+
+    private fun startHealthImport() {
+        when (HealthImport.status(this)) {
+            HealthConnectClient.SDK_AVAILABLE -> Unit
+            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> {
+                toast("Please update Health Connect from Google Play, then try again.")
+                return
+            }
+            else -> {
+                toast("Health Connect is not available on this phone.")
+                return
+            }
+        }
+        val client = HealthImport.client(this)
+        scope.launch {
+            try {
+                val wanted = HealthImport.permissionsToRequest(client)
+                val have = HealthImport.granted(client)
+                if (HealthImport.STEPS_READ in have) {
+                    runImport()
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(HealthImport.contract.createIntent(this@MainActivity, wanted), REQ_HEALTH)
+                }
+            } catch (e: Exception) {
+                toast("Health Connect error: ${e.message}")
+            }
+        }
+    }
+
+    private fun runImport() {
+        val client = HealthImport.client(this)
+        importStatus = "Importing…"
+        if (tab == 2) showSettings()
+        scope.launch {
+            importStatus = try {
+                val r = HealthImport.importSteps(applicationContext, client)
+                val since = r.oldest?.format(DateTimeFormatter.ofPattern("d MMM yyyy", loc)) ?: "-"
+                val note = if (r.stoppedEarly) "\nHealth Connect did not allow reading older data." else ""
+                "Found ${r.daysFound} day(s) with steps, back to $since. Updated ${r.daysUpdated} day(s).$note"
+            } catch (e: Exception) {
+                "Import failed: ${e.message}"
+            }
+            if (tab == 2) showSettings()
+        }
     }
 
     // ---------- CSV ----------
@@ -535,6 +597,12 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_HEALTH) {
+            val granted = HealthImport.contract.parseResult(resultCode, data)
+            if (HealthImport.STEPS_READ in granted) runImport()
+            else toast("Step access was not allowed in Health Connect.")
+            return
+        }
         if (requestCode != REQ_EXPORT || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         try {
@@ -659,5 +727,6 @@ class MainActivity : Activity() {
         private const val REQ_BASIC = 1
         private const val REQ_LOCATION = 2
         private const val REQ_EXPORT = 3
+        private const val REQ_HEALTH = 4
     }
 }
