@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         pal = Palette.of(this)
         setTheme(if (pal.dark) R.style.AppTheme_Dark else R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
-        tab = savedInstanceState?.getInt("tab") ?: 0
+        tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0).coerceIn(0, 2)
         Notif.ensureChannels(this)
         styleSystemBars()
 

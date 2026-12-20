@@ -1,8 +1,9 @@
 name: Build APK
 
-# Every push to main builds the APK. If the app's versionName (app/build.gradle.kts)
-# has no release yet, a new release "v<versionName>" is published with the APK.
-# Existing releases are never changed.
+# Every push to main builds the APK and runs an emulator smoke test
+# (upgrade from the previous release, open every tab, light and dark).
+# If the app's versionName has no release yet and the test passes,
+# a new release "v<versionName>" is published. Existing releases are never changed.
 
 on:
   push:
@@ -15,6 +16,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      exists: ${{ steps.ver.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,15 +53,69 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apk-${{ steps.ver.outputs.tag }}-${{ github.run_number }}
+          name: apk
           path: walk-ride-tracker-*.apk
 
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: new
+
+      - name: Download previous release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p old
+          PREV=$(gh release list -R "$GITHUB_REPOSITORY" --limit 20 --json tagName --jq '.[].tagName' | grep -v "^${{ needs.build.outputs.tag }}$" | head -1)
+          if [ -n "$PREV" ]; then gh release download "$PREV" -R "$GITHUB_REPOSITORY" -p '*.apk' -D old; fi
+          ls -la old new
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/scripts/smoke.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-logs
+          path: |
+            crash.txt
+            app-log.txt
+          if-no-files-found: ignore
+
+  release:
+    needs: [build, smoke]
+    if: needs.build.outputs.exists == 'false' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+
       - name: Publish release
-        if: steps.ver.outputs.exists == 'false' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: ${{ steps.ver.outputs.tag }}
+          name: ${{ needs.build.outputs.tag }}
           files: walk-ride-tracker-*.apk
-          body: Debug-signed APK. Download it on your phone and open it to install.
+          body: Debug-signed APK. Passed the emulator start-up test. Download it on your phone and open it to install.
