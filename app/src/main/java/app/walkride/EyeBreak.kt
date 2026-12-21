@@ -111,6 +111,8 @@ object EyeBreak {
     }
 
     private fun notify(ctx: Context, title: String, text: String, snooze: Boolean) {
+        // Ring like an alarm clock; fall back to a normal pop-up if Android refuses.
+        if (AlarmRingService.ring(ctx, title, text, snooze)) return
         ensureChannel(ctx)
         val open = PendingIntent.getActivity(
             ctx, 21, Intent(ctx, MainActivity::class.java).putExtra("tab", 3),
@@ -151,8 +153,9 @@ object EyeBreak {
 class EyeBreakReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
-            EyeBreak.ACTION_STOP -> EyeBreak.stop(ctx)
-            EyeBreak.ACTION_SNOOZE -> EyeBreak.snooze(ctx)
+            AlarmRingService.ACTION_SILENCE -> AlarmRingService.silence(ctx)
+            EyeBreak.ACTION_STOP -> { AlarmRingService.silence(ctx); EyeBreak.stop(ctx) }
+            EyeBreak.ACTION_SNOOZE -> { AlarmRingService.silence(ctx); EyeBreak.snooze(ctx) }
             else -> EyeBreak.advance(ctx)
         }
     }

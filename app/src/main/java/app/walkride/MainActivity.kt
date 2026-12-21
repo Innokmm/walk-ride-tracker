@@ -168,6 +168,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AlarmRingService.silence(this) // opening the app stops a ringing eye-break alarm
         Starter.startAll(this)
         thread {
             SensorRead.readBlocking(applicationContext, 3_000)?.let { StepRecorder.record(applicationContext, it) }
@@ -239,6 +240,7 @@ class MainActivity : Activity() {
         }
         if (EyeBreak.phase(this) == EyeBreak.PHASE_BREAK) {
             c.addView(pill("Snooze break ${EyeBreak.SNOOZE_MIN} min", false) {
+                AlarmRingService.silence(this)
                 EyeBreak.snooze(this)
                 toast("Break postponed by ${EyeBreak.SNOOZE_MIN} minutes")
                 showEyes()
@@ -246,6 +248,7 @@ class MainActivity : Activity() {
         }
         c.addView(pill(if (running) "Stop" else "Start", true) {
             if (running) {
+                AlarmRingService.silence(this)
                 EyeBreak.stop(this)
                 toast("Eye breaks stopped")
             } else {
