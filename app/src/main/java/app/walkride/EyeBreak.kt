@@ -32,7 +32,7 @@ object EyeBreak {
     fun cycles(ctx: Context) = p(ctx).getInt("cycles", 0)
 
     private fun setPhase(ctx: Context, phase: Int, end: Long, cycles: Int) =
-        p(ctx).edit().putInt("phase", phase).putLong("phase_end", end).putInt("cycles", cycles).apply()
+        p(ctx).edit().also { if (phase != PHASE_WORK || cycles == 0 && end == 0L) it.putBoolean("snoozed", false) }.putInt("phase", phase).putLong("phase_end", end).putInt("cycles", cycles).apply()
 
     fun ensureChannel(ctx: Context) {
         ctx.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
@@ -43,6 +43,7 @@ object EyeBreak {
     fun start(ctx: Context) {
         val end = System.currentTimeMillis() + workMin(ctx) * 60_000L
         setPhase(ctx, PHASE_WORK, end, 0)
+        p(ctx).edit().putBoolean("snoozed", false).apply()
         ctx.getSystemService(NotificationManager::class.java)?.cancel(ID_EYES)
         scheduleAlarm(ctx, end)
     }
@@ -75,19 +76,32 @@ object EyeBreak {
         val now = System.currentTimeMillis()
         when (phase(ctx)) {
             PHASE_WORK -> {
+                p(ctx).edit().putBoolean("snoozed", false).apply()
                 val end = now + BREAK_MIN * 60_000L
                 setPhase(ctx, PHASE_BREAK, end, cycles(ctx))
                 scheduleAlarm(ctx, end)
-                notify(ctx, "Time for an eye break", "Look away from the screen for $BREAK_MIN minutes. I'll tell you when to come back.")
+                notify(ctx, "Time for an eye break", "Look away from the screen for $BREAK_MIN minutes. I'll tell you when to come back.", snooze = true)
             }
             PHASE_BREAK -> {
                 val end = now + workMin(ctx) * 60_000L
                 setPhase(ctx, PHASE_WORK, end, cycles(ctx) + 1)
                 scheduleAlarm(ctx, end)
-                notify(ctx, "Break over", "Back to work. Next break in ${workMin(ctx)} minutes.")
+                notify(ctx, "Break over", "Back to work. Next break in ${workMin(ctx)} minutes.", snooze = false)
             }
         }
     }
+
+    /** Postpones the current break by SNOOZE_MIN minutes; the break reminder then comes again. */
+    fun snooze(ctx: Context) {
+        if (phase(ctx) == PHASE_OFF) return
+        val end = System.currentTimeMillis() + SNOOZE_MIN * 60_000L
+        setPhase(ctx, PHASE_WORK, end, cycles(ctx))
+        p(ctx).edit().putBoolean("snoozed", true).apply()
+        scheduleAlarm(ctx, end)
+        ctx.getSystemService(NotificationManager::class.java)?.cancel(ID_EYES)
+    }
+
+    fun snoozed(ctx: Context) = p(ctx).getBoolean("snoozed", false)
 
     /** After a reboot or time change: re-plan, catching up if the phase already ended. */
     fun resume(ctx: Context) {
@@ -96,7 +110,7 @@ object EyeBreak {
         if (end <= System.currentTimeMillis()) advance(ctx) else scheduleAlarm(ctx, end)
     }
 
-    private fun notify(ctx: Context, title: String, text: String) {
+    private fun notify(ctx: Context, title: String, text: String, snooze: Boolean) {
         ensureChannel(ctx)
         val open = PendingIntent.getActivity(
             ctx, 21, Intent(ctx, MainActivity::class.java).putExtra("tab", 3),
@@ -106,7 +120,7 @@ object EyeBreak {
             ctx, 22, Intent(ctx, EyeBreakReceiver::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val n = NotificationCompat.Builder(ctx, CH_EYES)
+        val b = NotificationCompat.Builder(ctx, CH_EYES)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
@@ -115,18 +129,31 @@ object EyeBreak {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(open)
-            .addAction(R.drawable.ic_stat, "Stop eye breaks", stop)
-            .build()
+        if (snooze) {
+            val sn = PendingIntent.getBroadcast(
+                ctx, 23, Intent(ctx, EyeBreakReceiver::class.java).setAction(ACTION_SNOOZE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            b.addAction(R.drawable.ic_stat, "Snooze $SNOOZE_MIN min", sn)
+        }
+        b.addAction(R.drawable.ic_stat, "Stop eye breaks", stop)
+        val n = b.build()
         try {
             ctx.getSystemService(NotificationManager::class.java)?.notify(ID_EYES, n)
         } catch (e: SecurityException) { }
     }
 
     const val ACTION_STOP = "app.walkride.EYES_STOP"
+    const val ACTION_SNOOZE = "app.walkride.EYES_SNOOZE"
+    const val SNOOZE_MIN = 5
 }
 
 class EyeBreakReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action == EyeBreak.ACTION_STOP) EyeBreak.stop(ctx) else EyeBreak.advance(ctx)
+        when (intent.action) {
+            EyeBreak.ACTION_STOP -> EyeBreak.stop(ctx)
+            EyeBreak.ACTION_SNOOZE -> EyeBreak.snooze(ctx)
+            else -> EyeBreak.advance(ctx)
+        }
     }
 }

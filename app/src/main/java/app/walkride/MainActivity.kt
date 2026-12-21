@@ -237,6 +237,13 @@ class MainActivity : Activity() {
             }
             c.addView(grid)
         }
+        if (EyeBreak.phase(this) == EyeBreak.PHASE_BREAK) {
+            c.addView(pill("Snooze break ${EyeBreak.SNOOZE_MIN} min", false) {
+                EyeBreak.snooze(this)
+                toast("Break postponed by ${EyeBreak.SNOOZE_MIN} minutes")
+                showEyes()
+            }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(8) })
+        }
         c.addView(pill(if (running) "Stop" else "Start", true) {
             if (running) {
                 EyeBreak.stop(this)
@@ -273,7 +280,15 @@ class MainActivity : Activity() {
         // Catch up if a phase ended while the alarm was delayed.
         if (EyeBreak.phaseEnd(this) <= System.currentTimeMillis()) EyeBreak.advance(this)
         val left = ((EyeBreak.phaseEnd(this) - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
-        eyesPhase?.text = if (EyeBreak.phase(this) == EyeBreak.PHASE_WORK) "Working · break in" else "Eye break · back in"
+        val ph = EyeBreak.phase(this)
+        val prevBreak = eyesTime?.tag as? Int
+        eyesTime?.tag = ph
+        if (prevBreak != null && prevBreak != ph) { showEyes(); return }
+        eyesPhase?.text = when {
+            ph == EyeBreak.PHASE_BREAK -> "Eye break · back in"
+            EyeBreak.snoozed(this) -> "Break snoozed · reminder in"
+            else -> "Working · break in"
+        }
         eyesPhase?.setTextColor(if (EyeBreak.phase(this) == EyeBreak.PHASE_WORK) pal.sub else pal.streak)
         t.text = Fmt.duration(left)
         val done = EyeBreak.cycles(this)
