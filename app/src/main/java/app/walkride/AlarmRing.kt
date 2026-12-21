@@ -61,10 +61,16 @@ class AlarmRingService : Service() {
 
     private fun startSound() {
         if (player != null) return
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val chosen = EyeBreak.soundUri(this)?.let { android.net.Uri.parse(it) }
+        val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ?: return
-        try {
+        for (uri in listOfNotNull(chosen, fallback)) {
+            if (tryPlay(uri)) return
+        }
+    }
+
+    private fun tryPlay(uri: android.net.Uri): Boolean {
+        return try {
             player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -77,8 +83,11 @@ class AlarmRingService : Service() {
                 prepare()
                 start()
             }
+            true
         } catch (e: Exception) {
+            player?.release()
             player = null
+            false
         }
     }
 

@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
+import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -246,6 +247,21 @@ class MainActivity : Activity() {
                 showEyes()
             }, LinearLayout.LayoutParams(MATCH, dp(52)).apply { topMargin = dp(8) })
         }
+        // Alarm sound
+        val soundName = EyeBreak.soundUri(this)?.let {
+            try { RingtoneManager.getRingtone(this, Uri.parse(it))?.getTitle(this) } catch (e: Exception) { null }
+        } ?: "Phone's alarm sound"
+        c.addView(label("Alarm sound: $soundName", 14f, pal.sub).apply { setPadding(0, dp(12), 0, 0) })
+        val sr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sr.addView(pill("Choose sound", false) { pickEyeSound() }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(4) })
+        sr.addView(pill(if (AlarmRingService.ringing) "Stop test" else "Test sound", false) {
+            if (AlarmRingService.ringing) AlarmRingService.silence(this)
+            else AlarmRingService.ring(this, "Test eye-break alarm", "Tap OK to stop.", false)
+            handler.postDelayed({ if (tab == 3) showEyes() }, 400)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(4) })
+        c.addView(sr)
+        c.addView(label("Plays at the phone's alarm volume.", 12f, pal.sub))
+
         c.addView(pill(if (running) "Stop" else "Start", true) {
             if (running) {
                 AlarmRingService.silence(this)
@@ -269,6 +285,23 @@ class MainActivity : Activity() {
         }
         setPage(col)
         refreshEyes()
+    }
+
+    private fun pickEyeSound() {
+        val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Eye-break alarm sound")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            EyeBreak.soundUri(this@MainActivity)?.let { putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(it)) }
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_SOUND)
+        } catch (e: Exception) {
+            toast("No sound picker found on this phone.")
+        }
     }
 
     private fun refreshEyes() {
@@ -1158,6 +1191,17 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SOUND) {
+            if (resultCode == RESULT_OK) {
+                @Suppress("DEPRECATION")
+                val uri = data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+                val default = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                EyeBreak.setSoundUri(this, if (uri == null || uri == default) null else uri.toString())
+                toast("Alarm sound saved")
+                if (tab == 3) showEyes()
+            }
+            return
+        }
         if (requestCode == REQ_HEALTH) {
             val granted = HealthImport.contract.parseResult(resultCode, data)
             if (HealthImport.STEPS_READ in granted) runImport()
@@ -1357,5 +1401,6 @@ class MainActivity : Activity() {
         private const val REQ_LOCATION = 2
         private const val REQ_EXPORT = 3
         private const val REQ_HEALTH = 4
+        private const val REQ_SOUND = 5
     }
 }

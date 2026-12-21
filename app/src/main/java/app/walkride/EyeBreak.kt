@@ -25,8 +25,13 @@ object EyeBreak {
     const val PHASE_BREAK = 2
 
     private fun p(ctx: Context) = ctx.getSharedPreferences("eyes", Context.MODE_PRIVATE)
-    fun workMin(ctx: Context) = p(ctx).getInt("work_min", 30)
-    fun setWorkMin(ctx: Context, v: Int) = p(ctx).edit().putInt("work_min", v).apply()
+    // New key so the default becomes 40 minutes for everyone.
+    fun workMin(ctx: Context) = p(ctx).getInt("work_minutes", 40)
+    fun setWorkMin(ctx: Context, v: Int) = p(ctx).edit().putInt("work_minutes", v).apply()
+
+    /** Chosen alarm sound (content URI), or null for the phone's default alarm sound. */
+    fun soundUri(ctx: Context): String? = p(ctx).getString("sound_uri", null)
+    fun setSoundUri(ctx: Context, v: String?) = p(ctx).edit().putString("sound_uri", v).apply()
     fun phase(ctx: Context) = p(ctx).getInt("phase", PHASE_OFF)
     fun phaseEnd(ctx: Context) = p(ctx).getLong("phase_end", 0L)
     fun cycles(ctx: Context) = p(ctx).getInt("cycles", 0)
