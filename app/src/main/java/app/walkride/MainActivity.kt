@@ -56,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var pal: Palette
     private lateinit var content: FrameLayout
     private val tabViews = ArrayList<TextView>()
+    private val tabIds = listOf(0, 1, 3, 2)
     private var tab = 0
     private var importStatus = ""
     private var pageTab = -1
@@ -83,6 +84,7 @@ class MainActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             if (tab == 0) refreshToday()
+            if (tab == 3) refreshEyes()
             if (tab == 2 && System.currentTimeMillis() / 1000 % 2 == 0L) refreshBackupStatus()
             handler.postDelayed(this, 1000)
         }
@@ -94,7 +96,7 @@ class MainActivity : Activity() {
         pal = Palette.of(this)
         setTheme(if (pal.dark) R.style.AppTheme_Dark else R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
-        tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0).coerceIn(0, 2)
+        tab = savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab", 0).coerceIn(0, 3)
         goalDraft = savedInstanceState?.getString("goalDraft")
         heightDraft = savedInstanceState?.getString("heightDraft")
         repoDraft = savedInstanceState?.getString("repoDraft")
@@ -112,7 +114,9 @@ class MainActivity : Activity() {
             setBackgroundColor(pal.card)
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        listOf("Today", "Dashboard", "Settings").forEachIndexed { i, t ->
+        // Tab ids: 0 Today, 1 Dashboard, 3 Eyes, 2 Settings (shown in this order).
+        tabIds.forEachIndexed { _, i ->
+            val t = when (i) { 0 -> "Today"; 1 -> "Dashboard"; 3 -> "Eyes"; else -> "Settings" }
             val v = TextView(this).apply {
                 text = t
                 textSize = 15f
@@ -186,7 +190,7 @@ class MainActivity : Activity() {
     private fun show(i: Int) {
         tab = i
         tabViews.forEachIndexed { j, v ->
-            val sel = j == i
+            val sel = tabIds[j] == i
             v.setTextColor(if (sel) pal.accentStrong.takeIf { !pal.dark } ?: pal.accent else pal.sub)
             v.setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
             v.background = if (sel) rounded(pal.accentSoft, 20) else null
@@ -194,8 +198,86 @@ class MainActivity : Activity() {
         when (i) {
             0 -> showToday()
             1 -> showDashboard()
+            3 -> showEyes()
             else -> showSettings()
         }
+    }
+
+    // ---------- Eye breaks ----------
+
+    private var eyesPhase: TextView? = null
+    private var eyesTime: TextView? = null
+    private var eyesInfo: TextView? = null
+
+    private fun showEyes() {
+        val col = column()
+        col.addView(header("Eye breaks"))
+        val c = card()
+        c.addView(label("Start a work period. When it ends you get a pop-up to rest your eyes for ${EyeBreak.BREAK_MIN} minutes, then a pop-up to come back. The cycle repeats until you press Stop.", 14f, pal.sub))
+        eyesPhase = label("", 16f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
+        c.addView(eyesPhase)
+        eyesTime = label("", 52f, pal.text).apply { gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD) }
+        c.addView(eyesTime)
+        eyesInfo = label("", 14f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(12)) }
+        c.addView(eyesInfo)
+
+        val running = EyeBreak.phase(this) != EyeBreak.PHASE_OFF
+        if (!running) {
+            c.addView(label("Work period", 14f, pal.sub))
+            val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            EyeBreak.WORK_CHOICES.chunked(4).forEach { rowVals ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4)) }
+                rowVals.forEach { m ->
+                    row.addView(chip("$m min", EyeBreak.workMin(this) == m) {
+                        EyeBreak.setWorkMin(this, m); showEyes()
+                    }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+                }
+                repeat(4 - rowVals.size) { row.addView(View(this), LinearLayout.LayoutParams(0, dp(42), 1f)) }
+                grid.addView(row)
+            }
+            c.addView(grid)
+        }
+        c.addView(pill(if (running) "Stop" else "Start", true) {
+            if (running) {
+                EyeBreak.stop(this)
+                toast("Eye breaks stopped")
+            } else {
+                EyeBreak.start(this)
+                toast("Started: break in ${EyeBreak.workMin(this)} minutes")
+            }
+            showEyes()
+        }.apply {
+            textSize = 18f
+            if (running) { background = rounded(pal.danger, 16); setTextColor(Color.WHITE) }
+        }, LinearLayout.LayoutParams(MATCH, dp(60)).apply { topMargin = dp(12) })
+        col.addView(c)
+        if (!Reminders.canExact(this)) {
+            col.addView(warning("Allow \"Alarms & reminders\" so breaks arrive on time.", "Allow") { requestExactAlarms() })
+        }
+        if (!Perms.hasNotifications(this)) {
+            col.addView(warning("Notifications are off, so break pop-ups can't be shown.", "Allow") { askBasicPermissions() })
+        }
+        setPage(col)
+        refreshEyes()
+    }
+
+    private fun refreshEyes() {
+        val t = eyesTime ?: return
+        val phase = EyeBreak.phase(this)
+        if (phase == EyeBreak.PHASE_OFF) {
+            eyesPhase?.text = "Not running"
+            t.text = "${EyeBreak.workMin(this)}:00"
+            eyesInfo?.text = "Choose a work period and press Start"
+            return
+        }
+        // Catch up if a phase ended while the alarm was delayed.
+        if (EyeBreak.phaseEnd(this) <= System.currentTimeMillis()) EyeBreak.advance(this)
+        val left = ((EyeBreak.phaseEnd(this) - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+        eyesPhase?.text = if (EyeBreak.phase(this) == EyeBreak.PHASE_WORK) "Working · break in" else "Eye break · back in"
+        eyesPhase?.setTextColor(if (EyeBreak.phase(this) == EyeBreak.PHASE_WORK) pal.sub else pal.streak)
+        t.text = Fmt.duration(left)
+        val done = EyeBreak.cycles(this)
+        eyesInfo?.text = "${EyeBreak.workMin(this)} min work / ${EyeBreak.BREAK_MIN} min break · breaks taken: $done"
     }
 
     // ---------- permissions ----------
@@ -1111,6 +1193,7 @@ class MainActivity : Activity() {
         val keepScroll = pageTab == tab
         pageTab = tab
         if (tab != 2) { backupStatus = null; backupError = null }
+        if (tab != 3) { eyesPhase = null; eyesTime = null; eyesInfo = null }
         if (tab != 0) {
             ring = null; walkKm = null; walkLeft = null; rideButton = null
             rideLive = null; rideToday = null; todayDate = null; streakBox = null

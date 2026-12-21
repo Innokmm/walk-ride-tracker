@@ -6,7 +6,7 @@ NEW=$(ls new/*.apk | head -1)
 adb wait-for-device
 
 open_tabs() {
-  for t in 0 1 2 0; do
+  for t in 0 1 2 3 0; do
     adb shell am start -W -S -n $PKG/.MainActivity --ei tab $t >/dev/null
     sleep 6
   done

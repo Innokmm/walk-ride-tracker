@@ -310,6 +310,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Starter.startAll(ctx)
         Reminders.scheduleAll(ctx)
+        EyeBreak.resume(ctx)
         BackupWorker.schedule(ctx)
     }
 }

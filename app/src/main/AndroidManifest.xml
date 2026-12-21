@@ -77,6 +77,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".EyeBreakReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".ReminderReceiver"
             android:exported="false" />
 

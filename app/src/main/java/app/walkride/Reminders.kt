@@ -116,5 +116,6 @@ class ReminderReceiver : BroadcastReceiver() {
 class ReminderRescheduler : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Reminders.scheduleAll(ctx)
+        EyeBreak.resume(ctx)
     }
 }
