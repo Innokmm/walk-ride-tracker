@@ -215,7 +215,7 @@ class MainActivity : Activity() {
         val col = column()
         col.addView(header("Eye breaks"))
         val c = card()
-        c.addView(label("Start a work period. When it ends you get a pop-up to rest your eyes for ${EyeBreak.BREAK_MIN} minutes, then a pop-up to come back. The cycle repeats until you press Stop.", 14f, pal.sub))
+        c.addView(label("Start a work period. When it ends, an alarm rings until you press Start break; the ${EyeBreak.BREAK_MIN}-minute break starts then. When the break ends, it rings until you press Back to work, and the next work period starts. Repeats until Stop.", 14f, pal.sub))
         eyesPhase = label("", 16f, pal.sub).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
         c.addView(eyesPhase)
         eyesTime = label("", 52f, pal.text).apply { gravity = Gravity.CENTER; setTypeface(null, Typeface.BOLD) }
@@ -239,7 +239,17 @@ class MainActivity : Activity() {
             }
             c.addView(grid)
         }
-        if (EyeBreak.phase(this) == EyeBreak.PHASE_BREAK) {
+        when (EyeBreak.phase(this)) {
+            EyeBreak.PHASE_DUE_BREAK -> c.addView(pill("Start break", true) {
+                AlarmRingService.silence(this); EyeBreak.confirmBreak(this); showEyes()
+            }.apply { textSize = 18f; background = rounded(pal.streak, 16); setTextColor(Color.WHITE) },
+                LinearLayout.LayoutParams(MATCH, dp(60)).apply { topMargin = dp(8) })
+            EyeBreak.PHASE_DUE_WORK -> c.addView(pill("Back to work", true) {
+                AlarmRingService.silence(this); EyeBreak.confirmWork(this); showEyes()
+            }.apply { textSize = 18f },
+                LinearLayout.LayoutParams(MATCH, dp(60)).apply { topMargin = dp(8) })
+        }
+        if (EyeBreak.phase(this) == EyeBreak.PHASE_DUE_BREAK) {
             c.addView(pill("Snooze break ${EyeBreak.SNOOZE_MIN} min", false) {
                 AlarmRingService.silence(this)
                 EyeBreak.snooze(this)
@@ -256,7 +266,7 @@ class MainActivity : Activity() {
         sr.addView(pill("Choose sound", false) { pickEyeSound() }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(4) })
         sr.addView(pill(if (AlarmRingService.ringing) "Stop test" else "Test sound", false) {
             if (AlarmRingService.ringing) AlarmRingService.silence(this)
-            else AlarmRingService.ring(this, "Test eye-break alarm", "Tap OK to stop.", false)
+            else AlarmRingService.ring(this, "Test eye-break alarm", "Tap OK to stop.", EyeBreak.KIND_TEST)
             handler.postDelayed({ if (tab == 3) showEyes() }, 400)
         }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(4) })
         c.addView(sr)
@@ -313,14 +323,17 @@ class MainActivity : Activity() {
             eyesInfo?.text = "Choose a work period and press Start"
             return
         }
-        // Catch up if a phase ended while the alarm was delayed.
-        if (EyeBreak.phaseEnd(this) <= System.currentTimeMillis()) EyeBreak.advance(this)
-        val left = ((EyeBreak.phaseEnd(this) - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+        // Catch up if a timed phase ended while the alarm was delayed.
+        if (!EyeBreak.waiting(this) && EyeBreak.phaseEnd(this) <= System.currentTimeMillis()) EyeBreak.advance(this)
         val ph = EyeBreak.phase(this)
+        val left = if (EyeBreak.waiting(this)) (System.currentTimeMillis() - EyeBreak.phaseEnd(this)) / 1000
+            else ((EyeBreak.phaseEnd(this) - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
         val prevBreak = eyesTime?.tag as? Int
         eyesTime?.tag = ph
         if (prevBreak != null && prevBreak != ph) { showEyes(); return }
         eyesPhase?.text = when {
+            ph == EyeBreak.PHASE_DUE_BREAK -> "Break due · waiting for you"
+            ph == EyeBreak.PHASE_DUE_WORK -> "Break over · waiting for you"
             ph == EyeBreak.PHASE_BREAK -> "Eye break · back in"
             EyeBreak.snoozed(this) -> "Break snoozed · reminder in"
             else -> "Working · break in"

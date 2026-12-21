@@ -29,7 +29,7 @@ class AlarmRingService : Service() {
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val timeout = Runnable { stopRinging() }
+    private val timeout = Runnable { stopRinging(keepNotification = true) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,11 +40,11 @@ class AlarmRingService : Service() {
         }
         val title = intent?.getStringExtra("title") ?: "Eye break"
         val text = intent?.getStringExtra("text") ?: ""
-        val snooze = intent?.getBooleanExtra("snooze", false) ?: false
+        val kind = intent?.getIntExtra("kind", EyeBreak.KIND_TEST) ?: EyeBreak.KIND_TEST
         ensureChannel(this)
         try {
             ServiceCompat.startForeground(
-                this, ID_RING, buildNotification(this, title, text, snooze),
+                this, ID_RING, buildNotification(this, title, text, kind),
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0
             )
         } catch (e: Exception) {
@@ -107,14 +107,17 @@ class AlarmRingService : Service() {
         } catch (e: Exception) { }
     }
 
-    private fun stopRinging() {
+    private fun stopRinging(keepNotification: Boolean = false) {
         ringing = false
         handler.removeCallbacks(timeout)
         try { player?.stop() } catch (e: Exception) { }
         player?.release()
         player = null
         try { vibrator?.cancel() } catch (e: Exception) { }
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        ServiceCompat.stopForeground(
+            this,
+            if (keepNotification) ServiceCompat.STOP_FOREGROUND_DETACH else ServiceCompat.STOP_FOREGROUND_REMOVE
+        )
         stopSelf()
     }
 
@@ -143,7 +146,7 @@ class AlarmRingService : Service() {
             ctx.getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
         }
 
-        private fun buildNotification(ctx: Context, title: String, text: String, snooze: Boolean) =
+        private fun buildNotification(ctx: Context, title: String, text: String, kind: Int) =
             NotificationCompat.Builder(ctx, CH_RING)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(title)
@@ -158,9 +161,20 @@ class AlarmRingService : Service() {
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     )
                 )
-                .addAction(R.drawable.ic_stat, "OK", action(ctx, 31, ACTION_SILENCE))
-                .apply { if (snooze) addAction(R.drawable.ic_stat, "Snooze ${EyeBreak.SNOOZE_MIN} min", action(ctx, 32, EyeBreak.ACTION_SNOOZE)) }
-                .addAction(R.drawable.ic_stat, "Stop eye breaks", action(ctx, 33, EyeBreak.ACTION_STOP))
+                .apply {
+                    when (kind) {
+                        EyeBreak.KIND_BREAK_DUE -> {
+                            addAction(R.drawable.ic_stat, "Start break", action(ctx, 34, EyeBreak.ACTION_CONFIRM_BREAK))
+                            addAction(R.drawable.ic_stat, "Snooze ${EyeBreak.SNOOZE_MIN} min", action(ctx, 32, EyeBreak.ACTION_SNOOZE))
+                            addAction(R.drawable.ic_stat, "Stop", action(ctx, 33, EyeBreak.ACTION_STOP))
+                        }
+                        EyeBreak.KIND_WORK_DUE -> {
+                            addAction(R.drawable.ic_stat, "Back to work", action(ctx, 35, EyeBreak.ACTION_CONFIRM_WORK))
+                            addAction(R.drawable.ic_stat, "Stop", action(ctx, 33, EyeBreak.ACTION_STOP))
+                        }
+                        else -> addAction(R.drawable.ic_stat, "OK", action(ctx, 31, ACTION_SILENCE))
+                    }
+                }
                 .build()
 
         private fun action(ctx: Context, req: Int, act: String) =
@@ -170,11 +184,11 @@ class AlarmRingService : Service() {
             )
 
         /** Starts ringing. Returns false if Android refused to start it. */
-        fun ring(ctx: Context, title: String, text: String, snooze: Boolean): Boolean = try {
+        fun ring(ctx: Context, title: String, text: String, kind: Int): Boolean = try {
             ContextCompat.startForegroundService(
                 ctx,
                 Intent(ctx, AlarmRingService::class.java)
-                    .putExtra("title", title).putExtra("text", text).putExtra("snooze", snooze)
+                    .putExtra("title", title).putExtra("text", text).putExtra("kind", kind)
             )
             true
         } catch (e: Exception) {
@@ -182,10 +196,11 @@ class AlarmRingService : Service() {
         }
 
         fun silence(ctx: Context) {
-            if (!ringing) return
-            try {
-                ctx.startService(Intent(ctx, AlarmRingService::class.java).setAction(ACTION_SILENCE))
-            } catch (e: Exception) { }
+            if (ringing) {
+                try {
+                    ctx.startService(Intent(ctx, AlarmRingService::class.java).setAction(ACTION_SILENCE))
+                } catch (e: Exception) { }
+            }
             ctx.getSystemService(NotificationManager::class.java)?.cancel(ID_RING)
         }
     }
