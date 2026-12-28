@@ -617,17 +617,15 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(10))
         }
-        nav.addView(pill("‹", false) { dashAnchor = shift(dashMode, start, -1); showDashboard() }.apply { textSize = 24f },
+        nav.addView(arrowButton(R.drawable.ic_chevron_left, true) { dashAnchor = shift(dashMode, start, -1); showDashboard() },
             LinearLayout.LayoutParams(dp(56), dp(44)))
         nav.addView(label(periodLabel(dashMode, start, end), 17f, pal.text).apply {
             gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
             setOnClickListener { dashAnchor = today; showDashboard() }
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        nav.addView(pill("›", false) { if (canNext) { dashAnchor = shift(dashMode, start, 1); showDashboard() } }.apply {
-            textSize = 24f
-            alpha = if (canNext) 1f else 0.3f
-        }, LinearLayout.LayoutParams(dp(56), dp(44)))
+        nav.addView(arrowButton(R.drawable.ic_chevron_right, canNext) { dashAnchor = shift(dashMode, start, 1); showDashboard() },
+            LinearLayout.LayoutParams(dp(56), dp(44)))
         col.addView(nav)
 
         val db = Db.get(this)
@@ -1353,6 +1351,17 @@ class MainActivity : Activity() {
         background = rounded(if (filled) pal.accent else pal.accentSoft, 14)
         isClickable = true
         setOnClickListener { onClick() }
+    }
+
+    /** Square button with a centred chevron icon (text glyphs sit off-centre). */
+    private fun arrowButton(icon: Int, enabled: Boolean, onClick: () -> Unit) = android.widget.ImageView(this).apply {
+        setImageResource(icon)
+        imageTintList = ColorStateList.valueOf(pal.accent)
+        scaleType = android.widget.ImageView.ScaleType.CENTER
+        background = rounded(pal.accentSoft, 14)
+        alpha = if (enabled) 1f else 0.3f
+        isClickable = enabled
+        if (enabled) setOnClickListener { onClick() }
     }
 
     private fun chip(t: String, selected: Boolean, onClick: () -> Unit) = TextView(this).apply {
